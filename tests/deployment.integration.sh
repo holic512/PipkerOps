@@ -104,11 +104,15 @@ compose create ops >/dev/null
 network=${project}_default
 docker run -d --name "$pg_container" --network "$network" --network-alias postgres --env-file "$fixture/postgres.env" postgres:17-alpine >/dev/null
 docker run -d --name "$redis_container" --network "$network" --network-alias redis --env-file "$fixture/postgres.env" redis:7-alpine sh -c 'exec redis-server --requirepass "$POSTGRES_PASSWORD"' >/dev/null
+stage=prepare-backends
 attempt=0
-until docker exec "$pg_container" pg_isready -U pipkerops -d pko_a >/dev/null 2>&1; do
+until docker exec -e PGPASSWORD="$password" "$pg_container" pg_isready -h 127.0.0.1 -U pipkerops -d pko_a >/dev/null 2>&1; do
   attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1
 done
-for database in pko_b pko_c; do docker exec "$pg_container" createdb -U pipkerops "$database"; done
+until docker exec -e REDISCLI_AUTH="$password" "$redis_container" redis-cli ping >/dev/null 2>&1; do
+  attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1
+done
+for database in pko_b pko_c; do docker exec -e PGPASSWORD="$password" "$pg_container" createdb -h 127.0.0.1 -U pipkerops "$database"; done
 stage=start-auto-init
 python3 "$deployment/script/start.py" > "$fixture/operation.log" 2>&1
 cat > "$fixture/https.conf" <<'NGINX'
