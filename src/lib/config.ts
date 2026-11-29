@@ -2,10 +2,10 @@
  * @file config.ts
  * @project PipkerOps
  * @module configuration
- * @description 从文本文件读取业务配置，按显式 TLS 设置组装后端连接。
- * @logic 固定读取 config/app.conf；入口校验分项配置，内部编码凭据组装连接。
+ * @description 从文本文件读取业务配置，按显式 TLS 与初始化开关组装后端连接。
+ * @logic 固定读取 config/app.conf；入口校验分项配置与启动初始化开关，内部编码凭据组装连接。
  * @dependencies Node.js filesystem, util.parseEnv, URL
- * @index_tags config, tls, secrets
+ * @index_tags config, tls, secrets, init
  * @author holic512
  */
 import { readFileSync } from "node:fs";
@@ -30,12 +30,21 @@ export function required(name: string) {
   if (!value) throw new Error(`缺少配置 ${name}`);
   return value;
 }
+function booleanSetting(name: string, defaultValue: boolean) {
+  const value = configValues[name] ?? String(defaultValue);
+  if (!["true", "false"].includes(value))
+    throw new Error(`${name} 必须为 true 或 false`);
+  return value === "true";
+}
 /** 缺省强制 HTTPS；仅接受显式布尔值，避免配置拼写错误意外放开。 */
 export function httpsRequired() {
-  const value = configValues.REQUIRE_HTTPS ?? "true";
-  if (!["true", "false"].includes(value))
-    throw new Error("REQUIRE_HTTPS 必须为 true 或 false");
-  return value === "true";
+  return booleanSetting("REQUIRE_HTTPS", true);
+}
+export function autoMigrateEnabled() {
+  return booleanSetting("AUTO_MIGRATE", true);
+}
+export function autoBootstrapEnabled() {
+  return booleanSetting("AUTO_BOOTSTRAP", true);
 }
 export function privateHost(host: string) {
   const name = host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -59,11 +68,7 @@ export function backendUrl(name: "DATABASE_URL" | "REDIS_URL") {
   const prefix = database ? "DATABASE" : "REDIS";
   const host = required(`${prefix}_HOST`);
   if (/[\s/@?#]/.test(host)) throw new Error(`${prefix}_HOST 地址无效`);
-  if (
-    !database &&
-    !["true", "false"].includes(configValues.REDIS_TLS ?? "false")
-  )
-    throw new Error("REDIS_TLS 必须为 true 或 false");
+  if (!database) booleanSetting("REDIS_TLS", false);
   const port = configValues[`${prefix}_PORT`] ?? (database ? "5432" : "6379");
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
     throw new Error(`${prefix}_PORT 数值无效`);
@@ -111,8 +116,10 @@ export function appOrigin(request: Pick<Request, "headers" | "url">) {
 export const credentialsDir = () =>
   configValues.NODE_CREDENTIALS_DIR ?? "./.data/credentials";
 
-export function validateRuntime(initializing = false) {
+export function validateRuntime(initializing = autoBootstrapEnabled()) {
   httpsRequired();
+  autoMigrateEnabled();
+  autoBootstrapEnabled();
   backendUrl("DATABASE_URL");
   backendUrl("REDIS_URL");
   if (initializing) {

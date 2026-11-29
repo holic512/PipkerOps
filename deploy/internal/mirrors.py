@@ -20,11 +20,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 DEFAULTS = {
     'GHCR_MIRRORS': 'ghcr.nju.edu.cn,m.daocloud.io/ghcr.io',
-    'DOCKER_HUB_MIRRORS': 'docker.nju.edu.cn,m.daocloud.io/docker.io,mirror.ccs.tencentyun.com',
     'OPS_REPOSITORIES': '',
-    'NGINX_REPOSITORIES': '',
 }
-OFFICIAL = {'ops': 'ghcr.io/holic512/pipkerops', 'proxy': 'docker.io/library/nginx'}
+LEGACY_KEYS = {'DOCKER_HUB_MIRRORS', 'NGINX_REPOSITORIES'}
+OFFICIAL = {'ops': 'ghcr.io/holic512/pipkerops'}
 SAMPLE_BYTES = 1024 * 1024
 PROBE_TIMEOUT = 12
 REQUEST_TIMEOUT = 4
@@ -52,9 +51,8 @@ def candidates(original, component, settings):
     image = parse_image(original)
     if image.base != OFFICIAL[component]:
         return [original]
-    key = 'GHCR_MIRRORS' if image.registry == 'ghcr.io' else 'DOCKER_HUB_MIRRORS'
-    repositories = [f'{prefix}/{image.repository}' for prefix in settings[key]]
-    repositories += settings['OPS_REPOSITORIES' if component == 'ops' else 'NGINX_REPOSITORIES']
+    repositories = [f'{prefix}/{image.repository}' for prefix in settings['GHCR_MIRRORS']]
+    repositories += settings['OPS_REPOSITORIES']
     return list(dict.fromkeys([original, *[base + image.suffix for base in repositories]]))
 
 
@@ -239,8 +237,10 @@ def read_settings(path):
                 continue
             key, separator, value = line.partition('=')
             key = key.strip()
-            if not separator or key not in DEFAULTS:
+            if not separator or (key not in DEFAULTS and key not in LEGACY_KEYS):
                 raise RuntimeError('mirrors.conf 含未知配置项或无效行。')
+            if key in LEGACY_KEYS:
+                continue
             values[key] = ' '.join(shlex.split(value, comments=True))
     settings = {key: [part.strip().rstrip('/') for part in value.split(',') if part.strip()] for key, value in values.items()}
     for prefixes in settings.values():

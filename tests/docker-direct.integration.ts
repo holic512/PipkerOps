@@ -267,7 +267,7 @@ test(
       });
       const gatewayPort = await availablePort();
       runtime = runtimeFixture(gatewayPort);
-      gateway = runtime.start("gateway");
+      gateway = runtime.start("backend");
       gateway.stdout?.on("data", (part) => {
         gatewayLog += String(part);
       });

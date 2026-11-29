@@ -30,13 +30,13 @@ class OpsLifecycleTest(unittest.TestCase):
         self.enterContext(patch.object(core, 'docker_platform', return_value='linux/amd64'))
         self.enterContext(patch.object(core.os, 'geteuid', return_value=501))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.images = {'ops': 'ghcr.io/holic512/pipkerops:0.1.4', 'proxy': 'nginx:1.28-alpine-slim'}
+        self.images = {'ops': 'ghcr.io/holic512/pipkerops:0.1.29'}
         self.commands = []
         self.running = ''
         def compose(*args, **kwargs):
             self.commands.append((args, kwargs))
             if args == ('config', '--format', 'json'):
-                return subprocess.CompletedProcess([], 0, json.dumps({'services': {'web': {'image': self.images['ops']}, 'proxy': {'image': self.images['proxy']}}}))
+                return subprocess.CompletedProcess([], 0, json.dumps({'services': {'ops': {'image': self.images['ops']}}}))
             return subprocess.CompletedProcess([], 0, self.running)
         self.enterContext(patch.object(core, 'compose', side_effect=compose))
 
@@ -97,14 +97,23 @@ class OpsLifecycleTest(unittest.TestCase):
                 core.run(action)
         pull.assert_not_called()
         starts = [args for args, _ in self.commands if args[0] == 'up']
-        self.assertEqual(len(starts), 4)
+        self.assertEqual(len(starts), 2)
         for args in starts:
             self.assertEqual(args[args.index('--pull') + 1], 'never')
             self.assertIn('--no-build', args)
+            self.assertIn('--remove-orphans', args)
+            self.assertEqual(args[-1], 'ops')
         self.commands.clear()
         with patch.object(core.mirrors, 'local_image', return_value=False), self.assertRaisesRegex(RuntimeError, '缺少本地镜像'):
             core.run('restart')
         self.assertFalse(any(args[0] == 'stop' for args, _ in self.commands))
+
+    def test_stop_services_stops_legacy_orphan_containers_when_present(self):
+        self.installed()
+        self.running = 'legacy-web-1\nlegacy-proxy-1\n'
+        with patch.object(core.subprocess, 'run') as docker_run:
+            core.run('stop')
+        docker_run.assert_called_once_with(['docker', 'stop', 'legacy-web-1', 'legacy-proxy-1'], check=True)
 
     def test_update_pull_failure_keeps_running_service_version_and_selection(self):
         self.installed()
@@ -120,7 +129,7 @@ class OpsLifecycleTest(unittest.TestCase):
         original = '# before\nPIPKEROPS_IMAGE=ghcr.io/holic512/pipkerops\nPIPKEROPS_VERSION="0.1.4" # keep this\nWEB_PORT=8080\n'
         (self.config / 'compose.env').write_text(original)
         self.images['ops'] = 'ghcr.io/holic512/pipkerops:0.1.5'
-        selected = {'ops': 'ghcr.nju.edu.cn/holic512/pipkerops:0.1.5', 'proxy': self.images['proxy']}
+        selected = {'ops': 'ghcr.nju.edu.cn/holic512/pipkerops:0.1.5'}
         with patch.object(core.mirrors, 'prepare_images', return_value=selected):
             core.run('update', '0.1.5')
         self.assertEqual((self.config / 'compose.env').read_text(), original.replace('0.1.4', '0.1.5'))
@@ -132,7 +141,7 @@ class OpsLifecycleTest(unittest.TestCase):
         self.installed()
         with patch.object(core.mirrors, 'rank', return_value=[{'image': 'fixture'}]) as rank:
             core.run('mirrors')
-        self.assertEqual(rank.call_count, 2)
+        self.assertEqual(rank.call_count, 1)
         self.assertFalse((self.data / 'image-sources.json').exists())
         self.assertFalse(any(args[0] in ('up', 'stop', 'pull') for args, _ in self.commands))
 
@@ -160,17 +169,20 @@ class ConfigurationLayoutTest(unittest.TestCase):
         self.assertFalse(core.LEGACY_KEYS.intersection(fields))
         self.assertLess(fields.index('DATABASE_SSL_MODE'), fields.index('REDIS_HOST'))
         self.assertLess(fields.index('REDIS_TLS'), fields.index('BOOTSTRAP_EMAIL'))
+        self.assertIn('AUTO_MIGRATE', fields)
+        self.assertIn('AUTO_BOOTSTRAP', fields)
         headings = ['# 数据库', '# 缓存 Redis', '# 初始管理员', '# 持久目录', '# 后台任务']
         self.assertEqual([source.index(heading) for heading in headings], sorted(source.index(heading) for heading in headings))
 
     def test_compose_environment_uses_selected_images_without_editing_user_config(self):
-        images = {'ops': 'ghcr.nju.edu.cn/holic512/pipkerops:0.1.4', 'proxy': 'docker.nju.edu.cn/library/nginx:1.28-alpine-slim'}
+        images = {'ops': 'ghcr.nju.edu.cn/holic512/pipkerops:0.1.29'}
         with patch.object(core.subprocess, 'run') as command:
             core.compose('config', '--quiet', images=images)
         env = command.call_args.kwargs['env']
         self.assertEqual(env['PIPKEROPS_IMAGE'], 'ghcr.nju.edu.cn/holic512/pipkerops')
-        self.assertEqual(env['PIPKEROPS_VERSION'], '0.1.4')
-        self.assertEqual(env['PIPKEROPS_PROXY_IMAGE'], images['proxy'])
+        self.assertEqual(env['PIPKEROPS_VERSION'], '0.1.29')
+        self.assertNotIn('PIPKEROPS_PROXY_IMAGE', env)
+        self.assertNotIn('DEPLOY_NGINX', env)
 
 
 if __name__ == '__main__':

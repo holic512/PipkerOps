@@ -2,51 +2,44 @@
  * @file runtime.ts
  * @project PipkerOps
  * @module deployment/runtime
- * @description 容器角色启动、外部后端预检及系统备份的离线恢复入口。
- * @logic 配置由应用文本文件载入；预检后启动预编译角色，使用官方 CLI 迁移且不输出连接凭据。
- * @dependencies Node.js, Prisma, Redis, PostgreSQL 17 client
- * @index_tags deployment, config, init, backup
+ * @description 单容器运行入口、外部后端预检、建议锁幂等初始化及离线备份恢复。
+ * @logic 配置由文本文件载入；ops 启动前加锁完成迁移与管理员初始化再拉起服务；restore 跳过自动迁移。
+ * @dependencies Node.js, Prisma, pg, Redis, PostgreSQL 17 client
+ * @index_tags deployment, config, init, backup, ops
  * @author holic512
  */
+import { Client } from "pg";
 import { createClient } from "redis";
 import { spawn } from "node:child_process";
-import { db } from "../../src/lib/db";
+import { bootstrapAdmin, withStartupLock } from "../../src/lib/bootstrap";
 import { restoreBackup } from "../../src/lib/backup-storage";
+import {
+  expectedMigrations,
+  inspectDatabase,
+} from "../../src/lib/database-health";
 import { z } from "zod";
 import {
+  autoBootstrapEnabled,
+  autoMigrateEnabled,
   backendUrl,
   validateRuntime,
   redisTlsOptions,
 } from "../../src/lib/config";
 
-const role = process.argv[2] ?? "web";
+const role = process.argv[2] ?? "ops";
 let stage = "配置校验";
 try {
-  const roles = ["web", "gateway", "worker", "init", "restore"];
-  if (!roles.includes(role)) throw new Error("未知容器角色");
+  if (["init", "web", "gateway", "worker"].includes(role)) {
+    throw new Error(
+      "检测到旧版容器角色参数，请先更新部署脚本后再更新或启动 Ops。",
+    );
+  }
+  if (!["ops", "restore"].includes(role)) throw new Error("未知容器角色");
   process.env.PIPKEROPS_ROLE = role;
-  validateRuntime(role === "init");
+  validateRuntime(role === "ops" && autoBootstrapEnabled());
   stage = "PostgreSQL/Redis 连接预检";
   await preflight();
-  if (role === "init") {
-    for (const [label, args] of [
-      [
-        "数据库迁移",
-        [
-          "node_modules/prisma/build/index.js",
-          "migrate",
-          "deploy",
-          "--config",
-          "prisma.config.mjs",
-        ],
-      ],
-      ["管理员初始化", ["runtime/bootstrap.mjs"]],
-    ] as const) {
-      stage = label;
-      await run(process.execPath, [...args], false);
-      console.log(`${label}完成`);
-    }
-  } else if (role === "restore") {
+  if (role === "restore") {
     stage = "系统备份恢复";
     const id = z.uuid().parse(process.argv[3]);
     if (process.argv[4] !== "--confirm-empty-target")
@@ -54,9 +47,14 @@ try {
     await restoreBackup(id);
     console.log("恢复完成；请核对业务数据与 UNKNOWN 任务后启动应用。");
   } else {
-    stage = `${role} 运行`;
-    const args = role === "web" ? ["server.js"] : [`runtime/${role}.mjs`];
-    await run(process.execPath, args, true);
+    stage = "数据库初始化";
+    await ensureInitialized();
+    stage = "ops 运行";
+    const opsModule = new URL("./ops.mjs", import.meta.url);
+    const { startOps } = (await import(opsModule.href)) as {
+      startOps: () => Promise<void>;
+    };
+    await startOps();
   }
 } catch (error) {
   // 驱动和 Prisma 的异常可能携带连接信息；只展示已知配置错误或失败阶段。
@@ -68,7 +66,38 @@ try {
   process.exitCode = 1;
 }
 
+async function ensureInitialized() {
+  await withStartupLock(async (client) => {
+    if (autoMigrateEnabled()) {
+      stage = "数据库迁移";
+      await run(process.execPath, [
+        "node_modules/prisma/build/index.js",
+        "migrate",
+        "deploy",
+        "--config",
+        "prisma.config.mjs",
+      ]);
+    } else {
+      stage = "数据库迁移检查";
+      const status = await inspectDatabase(
+        (sql) => client.query(sql),
+        await expectedMigrations(),
+      );
+      if (!status.ready) throw new Error(status.reason);
+    }
+    if (autoBootstrapEnabled()) {
+      stage = "管理员初始化";
+      await bootstrapAdmin(false);
+    }
+  });
+}
+
 async function preflight() {
+  const pg = new Client({
+    connectionString: backendUrl("DATABASE_URL"),
+    connectionTimeoutMillis: 5000,
+    query_timeout: 5000,
+  });
   const client = createClient({
     url: backendUrl("REDIS_URL"),
     socket: {
@@ -79,46 +108,27 @@ async function preflight() {
   });
   client.on("error", () => {});
   try {
-    await db().$queryRaw`SELECT 1`;
+    await pg.connect();
+    await pg.query("SELECT 1");
     await client.connect();
     await client.ping();
   } finally {
     if (client.isOpen) client.destroy();
-    await db().$disconnect();
+    await pg.end().catch(() => {});
   }
 }
 
-function run(
-  command: string,
-  args: string[],
-  inherit: boolean,
-  env = process.env,
-) {
+function run(command: string, args: string[], env = process.env) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {
       env,
-      stdio: inherit
-        ? [
-            "inherit",
-            "inherit",
-            ["web", "gateway", "worker"].includes(role) ? "inherit" : "pipe",
-          ]
-        : ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "ignore", "pipe"],
     });
     // 后端命令 stderr 不透传，避免 CLI 输出带密码的 URL。
     child.stderr?.resume();
-    let stopping = false;
-    const terminate = () => {
-      stopping = true;
-      child.kill("SIGTERM");
-    };
-    process.on("SIGTERM", terminate);
-    process.on("SIGINT", terminate);
     child.on("error", reject);
     child.on("close", (code) => {
-      process.off("SIGTERM", terminate);
-      process.off("SIGINT", terminate);
-      if (code === 0 || stopping) resolve();
+      if (code === 0) resolve();
       else reject(new Error("子进程失败"));
     });
   });

@@ -38,6 +38,24 @@ test("文件配置组装连接、编码原文密码并拒绝无效端口", () =>
     assert.throws(() => validateRuntime(), {
       message: "GATEWAY_PORT 数值无效",
     });
+    delete configValues.GATEWAY_PORT;
+    configValues.AUTO_MIGRATE = "invalid";
+    assert.throws(() => validateRuntime(), {
+      message: "AUTO_MIGRATE 必须为 true 或 false",
+    });
+    configValues.AUTO_MIGRATE = "false";
+    configValues.AUTO_BOOTSTRAP = "invalid";
+    assert.throws(() => validateRuntime(), {
+      message: "AUTO_BOOTSTRAP 必须为 true 或 false",
+    });
+    configValues.AUTO_BOOTSTRAP = "false";
+    delete configValues.BOOTSTRAP_EMAIL;
+    delete configValues.BOOTSTRAP_PASSWORD;
+    validateRuntime();
+    configValues.AUTO_BOOTSTRAP = "true";
+    assert.throws(() => validateRuntime(), {
+      message: "缺少配置 BOOTSTRAP_EMAIL",
+    });
   } finally {
     if (originalHost === undefined) delete process.env.DATABASE_HOST;
     else process.env.DATABASE_HOST = originalHost;

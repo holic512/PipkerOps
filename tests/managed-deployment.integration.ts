@@ -252,7 +252,6 @@ test(
     const children: ChildProcess[] = [];
     const logs: string[] = [];
     const webPort = await freePort(),
-      gatewayPort = await freePort(),
       agentPort = await freePort();
     const agentRoot = join(fixture, "agent-deploy");
     mkdirSync(agentRoot);
@@ -332,7 +331,7 @@ test(
       mkdirSync(join(fixture, "config"));
       writeFileSync(
         join(fixture, "config/app.conf"),
-        `DATABASE_HOST=127.0.0.1\nDATABASE_PORT=${pgPort}\nDATABASE_USERNAME=pipkerops\nDATABASE_PASSWORD=fixture-only\nDATABASE_NAME=managed\nREDIS_HOST=127.0.0.1\nREDIS_PORT=${redisPort}\nREDIS_PASSWORD=fixture-only\nBOOTSTRAP_EMAIL=managed@fixture.test\nBOOTSTRAP_PASSWORD=fixture-only-password-for-tests\nBOOTSTRAP_NAME=Fixture\nGATEWAY_PORT=${gatewayPort}\nNODE_CREDENTIALS_DIR=${fixture}/data/ops/credentials\nBACKUP_DIR=${fixture}/data/ops/backups\nRELEASE_CACHE_DIR=${fixture}/data/ops/releases\nWORKER_INTERVAL_MS=300\n`,
+        `DATABASE_HOST=127.0.0.1\nDATABASE_PORT=${pgPort}\nDATABASE_USERNAME=pipkerops\nDATABASE_PASSWORD=fixture-only\nDATABASE_NAME=managed\nREDIS_HOST=127.0.0.1\nREDIS_PORT=${redisPort}\nREDIS_PASSWORD=fixture-only\nBOOTSTRAP_EMAIL=managed@fixture.test\nBOOTSTRAP_PASSWORD=fixture-only-password-for-tests\nBOOTSTRAP_NAME=Fixture\nNODE_CREDENTIALS_DIR=${fixture}/data/ops/credentials\nBACKUP_DIR=${fixture}/data/ops/backups\nRELEASE_CACHE_DIR=${fixture}/data/ops/releases\nWORKER_INTERVAL_MS=300\n`,
       );
       cpSync(join(root, ".next/standalone"), fixture, { recursive: true });
       cpSync(join(root, ".next/static"), join(fixture, ".next/static"), {
@@ -346,34 +345,23 @@ test(
         "node_modules/tsx",
       ])
         assert.equal(existsSync(join(fixture, name)), false, name);
-      execFileSync(process.execPath, ["runtime/runtime.mjs", "init"], {
-        cwd: fixture,
-        stdio: "pipe",
-        env: { ...process.env, NODE_ENV: "production" },
-      });
       mkdirSync(join(fixture, "bin"));
       writeFileSync(
         join(fixture, "bin/pg_dump"),
         `#!/bin/sh\nexec docker exec ${pg} pg_dump -U pipkerops -d managed "$@"\n`,
         { mode: 0o700 },
       );
-      for (const role of ["web", "gateway", "worker"])
-        child(process.execPath, ["runtime/runtime.mjs", role]);
+      let opsProcess = child(process.execPath, ["runtime/runtime.mjs", "ops"]);
       await wait(
         () =>
           fetch(`http://127.0.0.1:${webPort}/api/health`).then((r) => r.status),
         (s) => s === 200,
-        "Web",
-      );
-      await wait(
-        () =>
-          fetch(`http://127.0.0.1:${gatewayPort}/health`).then((r) => r.status),
-        (status) => status === 200,
-        "Gateway",
+        "Ops",
       );
       execFileSync(process.execPath, ["runtime/health.mjs"], {
         cwd: fixture,
         stdio: "pipe",
+        env: { ...process.env, PORT: String(webPort) },
       });
       const blocked = await fetch(
         `http://127.0.0.1:${webPort}/api/auth/login`,
@@ -504,7 +492,7 @@ test(
       proxy.on("upgrade", (req, socket, head) => {
         const upstream = httpRequest({
           host: "127.0.0.1",
-          port: gatewayPort,
+          port: webPort,
           method: "GET",
           path: req.url,
           headers: { ...req.headers, "x-forwarded-proto": "https" },
@@ -868,10 +856,15 @@ test(
       const saved = readFileSync(
         join(agentRoot, "data/agent/identity/identity.json"),
       );
-      const gateway = children[1];
-      gateway.kill("SIGTERM");
-      await new Promise<void>((done) => gateway.once("exit", () => done()));
-      child(process.execPath, ["runtime/runtime.mjs", "gateway"]);
+      opsProcess.kill("SIGTERM");
+      await new Promise<void>((done) => opsProcess.once("exit", () => done()));
+      opsProcess = child(process.execPath, ["runtime/runtime.mjs", "ops"]);
+      await wait(
+        () =>
+          fetch(`http://127.0.0.1:${webPort}/api/health`).then((r) => r.status),
+        (s) => s === 200,
+        "Ops restarted",
+      );
       await wait(
         () => rpc<{ connected: boolean }[]>("nodes.list"),
         (r) => r[0].connected,

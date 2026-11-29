@@ -22,11 +22,11 @@ cp config/app.conf.example config/app.conf
 npm run dev
 ```
 
-`npm run dev` 的 `predev` 会先执行 `npm run db:init`：生成 Prisma Client → 通过 `prisma migrate deploy` 应用待执行迁移 → 创建初始管理员，任何一步失败都会停止启动。数据库服务、账号和目标开发库应预先准备好；配置仍只读取 `config/app.conf`。生成客户端不连接数据库；迁移负责建表、分区、索引及函数；管理员初始化不创建业务表，已有同邮箱账号不会被重置。首次创建管理员要求配置至少 16 位、非占位符密码。重复启动只应用新增迁移，不使用 `db push`、`migrate reset` 或删除现有数据。该自动流程只挂在 `npm run dev`，生产启动和容器初始化流程保持独立。
+`npm run dev` 的 `predev` 会先执行 `npm run db:init`：生成 Prisma Client → 通过 `prisma migrate deploy` 应用待执行迁移 → 创建初始管理员，任何一步失败都会停止启动。数据库服务、账号和目标开发库应预先准备好；配置仍只读取 `config/app.conf`。生成客户端不连接数据库；迁移负责建表、分区、索引及函数；管理员初始化不创建业务表，已有同邮箱账号不会被重置。首次创建管理员要求配置至少 16 位、非占位符密码。重复启动只应用新增迁移，不使用 `db push`、`migrate reset` 或删除现有数据。本地开发使用 `predev`；生产单容器 `ops` 则按 `AUTO_MIGRATE`、`AUTO_BOOTSTRAP` 在启动监听前加锁幂等完成迁移与管理员初始化。
 
 可单独运行 `npm run db:init` 准备数据库，或运行 `npm run db:check` 只读检查连接和迁移状态。检查会区分空库、待执行迁移、失败迁移和正常状态；返回非零退出码表示尚不可用，不输出密码或连接串。数据库已有表但没有迁移历史时，应核对来源与基线，不要为了通过启动而重置数据库。
 
-另开两个终端运行 `npm run gateway`、`npm run worker`。本地页面为 `http://127.0.0.1:3000`。在环境变量格式的 `config/app.conf` 中设置 `REQUIRE_HTTPS=false`，重启 Web、Gateway 和 Worker 后即可通过 HTTP 登录及调用业务接口；此时会话 Cookie 保留 HttpOnly、SameSite=Strict，省略 Secure，同源和权限检查保持启用。未设置时默认为 `true`，只接受小写 `true`/`false`，要求 HTTPS 访问；通过 HTTPS 访问时 Cookie 始终带 Secure。配置从服务端运行时读取，无需重新构建，不使用 `NEXT_PUBLIC_` 或根目录 `.env` 覆盖。关闭开关会允许所有可达地址的 HTTP 访问，适用于本地隔离开发。浏览器终端随页面使用 ws/wss，仍需反向代理将 `/api/terminal/ws` 转发至 Gateway 并支持 Upgrade；此开关不提供转发，也不放开 Ops 到 Agent 的 HTTPS 校验。若域名已缓存 HSTS，请使用本机 HTTP 地址开发。初始化不会覆盖已有管理员。Agent 本地编译和配置见 [Agent 文档](../agent/README.md)。生产配置目录和部署菜单见[部署文档](DEPLOYMENT.md)。
+另开一个终端运行 `npm run backend`（或分别运行 `npm run gateway`、`npm run worker`）。本地页面为 `http://127.0.0.1:3000`。在环境变量格式的 `config/app.conf` 中设置 `REQUIRE_HTTPS=false`，重启服务后即可通过 HTTP 登录及调用业务接口；此时会话 Cookie 保留 HttpOnly、SameSite=Strict，省略 Secure，同源和权限检查保持启用。未设置时默认为 `true`，只接受小写 `true`/`false`，要求 HTTPS 访问；通过 HTTPS 访问时 Cookie 始终带 Secure。配置从服务端运行时读取，无需重新构建，不使用 `NEXT_PUBLIC_` 或根目录 `.env` 覆盖。关闭开关会允许所有可达地址的 HTTP 访问，适用于本地隔离开发。开发模式下浏览器终端经反向代理将 `/api/terminal/ws` 转发至 Gateway，生产单容器镜像已将 Next.js 与 `/api/terminal/ws` 合并于同一 `:3000` 端口。Agent 本地编译和配置见 [Agent 文档](../agent/README.md)。生产配置目录和部署菜单见[部署文档](DEPLOYMENT.md)。
 
 ## 目录职责
 
@@ -67,9 +67,9 @@ python3 -m unittest discover -s tests -p '*_test.py'
 
 新增核心入口维护项目文件索引；配置、私钥、备份、运行状态、生成客户端和构建产物不入库。具体数据库约束和容量测试见[数据库文档](database.md)。
 
-`npm run build` 依次生成 Prisma 客户端、构建 Next.js standalone，再执行 `build:runtime`。最后一步将 Gateway、Worker、容器启动、健康检查、管理员初始化及 Prisma 配置预编译为 Node.js 24 的共享 ESM，并用 `@vercel/nft` 将必要依赖补入同一个 `.next/standalone` 目录。同路径依赖只存一份；另显式保留 Prisma Schema Engine、schema 和迁移目录。镜像继续使用官方 `prisma migrate deploy`，不在启动时安装依赖或下载引擎。
+`npm run build` 依次生成 Prisma 客户端、构建 Next.js standalone，再执行 `build:runtime`。最后一步将统一服务端 `ops`（Next.js 请求托管 + `/api/terminal/ws` + Gateway + Worker）、容器入口（含建议锁幂等迁移/初始化与恢复）、健康检查及 Prisma 配置预编译为 Node.js 24 的共享 ESM，并用 `@vercel/nft` 将必要依赖补入同一个 `.next/standalone` 目录。同路径依赖只存一份；另显式保留 Prisma Schema Engine、schema 和迁移目录。镜像继续使用官方 `prisma migrate deploy`，不在启动时安装依赖或下载引擎。
 
-运行镜像只复制合并后的 standalone、静态资源和 shell 入口，不复制完整 `node_modules`、项目源码、开发脚本或 TypeScript 配置。镜像内通过 `node runtime/runtime.mjs <web|gateway|worker|init|restore>` 启动，Gateway 健康检查为 `node runtime/health.mjs`；PostgreSQL 17 客户端继续用于系统备份和恢复。开发环境的 `npm run gateway`、`worker`、`bootstrap`、`db:deploy` 不变。修改运行代码后需重新执行完整构建，不能将旧 standalone 与新源码混用。
+运行镜像只复制合并后的 standalone、静态资源和 shell 入口，不复制完整 `node_modules`、项目源码、开发脚本或 TypeScript 配置。镜像内通过 `node runtime/runtime.mjs <ops|restore>` 启动，健康检查为 `node runtime/health.mjs`（探测 `:3000/api/health`）；PostgreSQL 17 客户端继续用于系统备份和恢复。开发环境的 `npm run backend`、`gateway`、`worker`、`bootstrap`、`db:deploy` 保留可用。修改运行代码后需重新执行完整构建，不能将旧 standalone 与新源码混用。
 
 2026-11-03 本地 `linux/arm64` 验证使用相同 Node 24.22.1 / Alpine 3.24.3 基础文件系统，按 OCI manifest 的压缩层大小求和：原镜像 286.10 MiB，精简后 104.98 MiB，减少 181.12 MiB（63.31%）。原完整依赖层 209.77 MiB 已移除，合并后的 standalone 层为 42.98 MiB。由于本地基础镜像缓存缺少可导出的原始压缩层，比较前将同一基础文件系统重建为完整本地 OCI 基准；两次镜像的基础及 PostgreSQL 客户端层摘要相同。这是本地 arm64 测量，线上 amd64 体积以对应架构构建为准。
 
@@ -89,7 +89,7 @@ docker build --provenance=false -f deploy/resources/Dockerfile -t pipkerops:test
 sudo env IMAGE=pipkerops:test sh tests/deployment.integration.sh
 ```
 
-部署集成测试需要 root 权限以验证 UID 10001 的目录和文件权限。测试只将部署工具复制到临时目录，使用独立配置源和运行副本，创建随机 Compose 项目、临时 PostgreSQL/Redis/registry 和证书，只清理自身资源，不读取仓库中的部署私有配置。测试包含 Python 菜单与启停更新、配置 A/B 切换、空库及重复初始化、禁用下载代理时管理员身份和密码保持、登录、三角色连接、错误配置、系统备份 API/Worker/持久文件、离线恢复及镜像仅含运行产物检查。
+部署集成测试需要 root 权限以验证 UID 10001 的目录和文件权限。测试只将部署工具复制到临时目录，使用独立配置源和运行副本，创建随机 Compose 项目、临时 PostgreSQL/Redis/registry 和证书，只清理自身资源，不读取仓库中的部署私有配置。测试包含 Python 菜单与启停更新、配置 A/B 切换、空库自动初始化及重启幂等保持、登录、单容器 `pipkerops-ops` 数据库连接、错误配置及旧角色参数拒绝、系统备份 API/Worker/持久文件与离线恢复验证。
 
 Agent 双架构 CI 使用真实发布安装包和同目录校验文件，验证安装权限、重装保留配置状态、安装不自动启动、运行中拒绝重装，以及实际 systemd 启动、自启、重启、停止和状态菜单。测试拒绝已有 Agent 安装，使用本地测试证书和身份，不连接真实主控。
 

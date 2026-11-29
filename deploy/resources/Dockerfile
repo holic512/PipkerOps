@@ -15,6 +15,6 @@ COPY --from=build --chown=10001:10001 /app/.next/static ./.next/static
 COPY --from=build --chown=10001:10001 /app/deploy/resources/entrypoint.sh ./deploy/resources/
 RUN mkdir -p /app/.data/credentials /app/.data/releases /app/.data/backups && chown -R 10001:10001 /app/.data
 USER 10001:10001
-EXPOSE 3000 9444
+EXPOSE 3000
 ENTRYPOINT ["sh", "/app/deploy/resources/entrypoint.sh"]
-CMD ["web"]
+CMD ["ops"]

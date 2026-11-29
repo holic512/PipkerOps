@@ -12,7 +12,7 @@ umask 077
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 [ "$(id -u)" -eq 0 ] || { echo 'Run with sudo to verify deployment ownership for UID 10001.' >&2; exit 1; }
 image=${IMAGE:?Set IMAGE to the locally built application image}
-proxy_image=${PROXY_IMAGE:-nginx:1.28-alpine-slim}
+tls_proxy_image=${PROXY_IMAGE:-nginx:1.28-alpine-slim}
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/pipkerops-deploy.XXXXXX")
 chmod 0755 "$fixture"
 project=pko-test-$(openssl rand -hex 6)
@@ -21,9 +21,8 @@ redis_container=$project-redis
 registry_container=$project-registry
 tls_container=$project-tls
 registry_image=
-registry_proxy_image=
 deployment=$fixture/deploy
-export DEPLOY_CONFIG=$deployment/data/ops/config DEPLOY_DATA=$deployment/data/ops DEPLOY_NGINX=$deployment/resources/nginx.conf
+export DEPLOY_CONFIG=$deployment/data/ops/config DEPLOY_DATA=$deployment/data/ops
 stage=prepare
 compose() { docker compose --project-directory "$deployment" --env-file "$deployment/data/ops/compose.env" -f "$deployment/resources/compose.yaml" "$@"; }
 sync_config() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from internal.core import prepare, sync; prepare(); sync()' "$deployment"; }
@@ -40,12 +39,11 @@ for secret in filter(None, sys.argv[2:]):
 print('\n'.join(text.splitlines()[-20:]), file=sys.stderr)
 DIAGNOSTIC
   fi
-  if [ "$result" -ne 0 ]; then echo "Deployment verification failed at: $stage" >&2; compose logs --tail 20 init web gateway worker proxy 2>/dev/null || true; docker logs --tail 20 "$tls_container" 2>/dev/null || true; if [ -f "$fixture/registry.log" ]; then tail -20 "$fixture/registry.log"; fi; fi
+  if [ "$result" -ne 0 ]; then echo "Deployment verification failed at: $stage" >&2; compose logs --tail 20 ops 2>/dev/null || true; docker logs --tail 20 "$tls_container" 2>/dev/null || true; if [ -f "$fixture/registry.log" ]; then tail -20 "$fixture/registry.log"; fi; fi
   docker rm -f "$pg_container" "$redis_container" "$registry_container" "$tls_container" >/dev/null 2>&1 || true
   compose down --remove-orphans >/dev/null 2>&1 || true
   docker run --rm --user 0 --entrypoint sh -v "$fixture:/fixture" "$image" -c 'rm -rf /fixture/*' >/dev/null 2>&1 || true
   if [ -n "$registry_image" ]; then docker image rm "$registry_image" >/dev/null 2>&1 || true; fi
-  if [ -n "$registry_proxy_image" ]; then docker image rm "$registry_proxy_image" >/dev/null 2>&1 || true; fi
   rm -rf "$fixture"
   exit "$result"
 }
@@ -58,7 +56,6 @@ cat > "$deployment/config/ops/compose.env" <<SETTINGS
 COMPOSE_PROJECT_NAME=$project
 PIPKEROPS_IMAGE=${image%:*}
 PIPKEROPS_VERSION=${image##*:}
-PIPKEROPS_PROXY_IMAGE=$proxy_image
 WEB_BIND=127.0.0.1
 WEB_PORT=0
 SETTINGS
@@ -103,7 +100,7 @@ python3 "$deployment/script/install.py" > "$fixture/operation.log" 2>&1
 [ -z "$(compose ps -aq)" ]
 echo 'PASS Ops installation prepares configuration and images without creating containers'
 sync_config
-compose create init >/dev/null
+compose create ops >/dev/null
 network=${project}_default
 docker run -d --name "$pg_container" --network "$network" --network-alias postgres --env-file "$fixture/postgres.env" postgres:17-alpine >/dev/null
 docker run -d --name "$redis_container" --network "$network" --network-alias redis --env-file "$fixture/postgres.env" redis:7-alpine sh -c 'exec redis-server --requirepass "$POSTGRES_PASSWORD"' >/dev/null
@@ -112,9 +109,7 @@ until docker exec "$pg_container" pg_isready -U pipkerops -d pko_a >/dev/null 2>
   attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1
 done
 for database in pko_b pko_c; do docker exec "$pg_container" createdb -U pipkerops "$database"; done
-stage=first-init-without-downloads
-compose run --rm --no-deps -T -e HTTP_PROXY=http://127.0.0.1:9 -e HTTPS_PROXY=http://127.0.0.1:9 init > "$fixture/operation.log" 2>&1
-stage=start
+stage=start-auto-init
 python3 "$deployment/script/start.py" > "$fixture/operation.log" 2>&1
 cat > "$fixture/https.conf" <<'NGINX'
 server {
@@ -123,7 +118,7 @@ server {
   ssl_certificate_key /cert/privkey.pem;
   resolver 127.0.0.11 valid=1s;
   location / {
-    set $backend proxy:80;
+    set $backend ops:3000;
     proxy_pass http://$backend;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Proto https;
@@ -133,10 +128,10 @@ server {
   }
 }
 NGINX
-docker run -d --name "$tls_container" --network "$network" -p 127.0.0.1::443 -v "$fixture/web-cert:/cert:ro" -v "$fixture/https.conf:/etc/nginx/conf.d/default.conf:ro" "$proxy_image" >/dev/null
+docker run -d --name "$tls_container" --network "$network" -p 127.0.0.1::443 -v "$fixture/web-cert:/cert:ro" -v "$fixture/https.conf:/etc/nginx/conf.d/default.conf:ro" "$tls_proxy_image" >/dev/null
 stage=proxy-health
 web_url() { address=$(docker port "$tls_container" 443); printf 'https://%s:%s' "${TEST_CONNECT_HOST:-127.0.0.1}" "${address##*:}"; }
-http_url() { address=$(compose port proxy 80); printf 'http://%s:%s' "${TEST_CONNECT_HOST:-127.0.0.1}" "${address##*:}"; }
+http_url() { address=$(compose port ops 3000); printf 'http://%s:%s' "${TEST_CONNECT_HOST:-127.0.0.1}" "${address##*:}"; }
 attempt=0
 until curl -ksSf "$(web_url)/api/health" >/dev/null 2>&1; do
   attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1
@@ -152,28 +147,32 @@ JSON
 }
 assert_connections() {
   database=$1
-  compose exec -T gateway node -e 'fetch("http://127.0.0.1:9444/health").then(r=>process.exit(r.ok?0:1))'
+  compose exec -T ops node runtime/health.mjs
   curl -ksSf "$(web_url)/api/health" >/dev/null
   sleep 1
-  roles=$(docker exec "$pg_container" psql -U pipkerops -d "$database" -Atc "SELECT DISTINCT application_name FROM pg_stat_activity WHERE datname='$database' AND application_name IN ('pipkerops-web','pipkerops-gateway','pipkerops-worker') ORDER BY 1")
-  [ "$roles" = "$(printf 'pipkerops-gateway\npipkerops-web\npipkerops-worker')" ]
+  roles=$(docker exec "$pg_container" psql -U pipkerops -d "$database" -Atc "SELECT DISTINCT application_name FROM pg_stat_activity WHERE datname='$database' AND application_name='pipkerops-ops' ORDER BY 1")
+  [ "$roles" = 'pipkerops-ops' ]
 }
 stage=initial-health-login
 login
 assert_connections pko_a
-stage=repeat-init-without-downloads
+stage=repeat-restart-idempotent
 admin_before=$(docker exec "$pg_container" psql -U pipkerops -d pko_a -Atc 'SELECT id, "passwordHash" FROM "User" WHERE email = $$admin@fixture.test$$')
-compose run --rm --no-deps -T -e HTTP_PROXY=http://127.0.0.1:9 -e HTTPS_PROXY=http://127.0.0.1:9 init > "$fixture/operation.log" 2>&1
+compose restart ops > "$fixture/operation.log" 2>&1
+attempt=0
+until curl -ksSf "$(web_url)/api/health" >/dev/null 2>&1; do
+  attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1
+done
 [ "$admin_before" = "$(docker exec "$pg_container" psql -U pipkerops -d pko_a -Atc 'SELECT id, "passwordHash" FROM "User" WHERE email = $$admin@fixture.test$$')" ]
-echo 'PASS repeated initialization needs no downloads and preserves administrator identity/password'
+echo 'PASS unified container auto-initialization and idempotent restart preserve administrator identity/password'
 credential_id=11111111-1111-4111-8111-111111111111
 docker run --rm --user 0 --entrypoint sh -v "$deployment/data/ops/credentials:/credentials" "$image" -c 'printf "fixture-access-key-preserved" > /credentials/11111111-1111-4111-8111-111111111111; chown 10001:10001 /credentials/*; chmod 600 /credentials/*'
 ca_hash=$(docker run --rm --entrypoint sha256sum -v "$deployment/data/ops/credentials:/credentials:ro" "$image" "/credentials/$credential_id")
-echo 'PASS initial deployment, login, and all three roles connected to A'
+echo 'PASS initial deployment, login, and single-container runtime connected to A'
 stage=runtime-failures
 cp "$deployment/data/ops/config/app.conf" "$fixture/good.env"
 expect_failure() {
-  if compose run --rm --no-deps -T web init > "$fixture/failure.log" 2>&1; then echo 'Expected failure but command succeeded' >&2; exit 1; fi
+  if compose run --rm --no-deps -T ops "$@" > "$fixture/failure.log" 2>&1; then echo 'Expected failure but command succeeded' >&2; exit 1; fi
   if grep -q "$password\|$admin_password" "$fixture/failure.log"; then echo 'Credential leak detected' >&2; exit 1; fi
 }
 rm "$deployment/data/ops/config/app.conf"
@@ -195,6 +194,7 @@ expect_failure
 sed "s|DATABASE_PORT=5432|DATABASE_PORT=1|" "$fixture/good.env" > "$deployment/data/ops/config/app.conf"
 permissions
 expect_failure
+expect_failure init
 cp "$fixture/good.env" "$deployment/data/ops/config/app.conf"
 permissions
 echo 'PASS missing/unreadable config, protocol/TLS validation, unreachable backend, redacted errors'
@@ -209,7 +209,7 @@ echo 'PASS atomic file replacement and menu restart initialize empty B'
 stage=direct-restart-A
 write_config pko_a 1
 sync_config
-compose restart web gateway worker > "$fixture/operation.log" 2>&1
+compose restart ops > "$fixture/operation.log" 2>&1
 attempt=0
 until curl -ksSf "$(web_url)/api/health" >/dev/null 2>&1; do
   attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1
@@ -231,11 +231,7 @@ until docker exec "$registry_container" wget -qO- "http://$registry_address/v2/"
 registry_image=$registry_address/pipkerops:${image##*:}
 docker tag "$image" "$registry_image"
 docker push "$registry_image" > "$fixture/registry.log" 2>&1
-registry_proxy_image=$registry_address/nginx:fixture
-docker tag "$proxy_image" "$registry_proxy_image"
-docker push "$registry_proxy_image" >> "$fixture/registry.log" 2>&1
 sed "s|^PIPKEROPS_IMAGE=.*|PIPKEROPS_IMAGE=$registry_address/pipkerops|" "$deployment/config/ops/compose.env" > "$fixture/registry.env"
-printf 'PIPKEROPS_PROXY_IMAGE=%s\n' "$registry_proxy_image" >> "$fixture/registry.env"
 cp "$fixture/registry.env" "$deployment/config/ops/compose.env"
 stage=update-pull-failure
 if python3 "$deployment/script/update.py" nonexistent-fixture-version > "$fixture/operation.log" 2>&1; then exit 1; fi
@@ -293,7 +289,7 @@ curl -ksSf -c "$fixture/viewer-cookies" -H "Origin: $(web_url)" -H 'Content-Type
 [ "$(curl -ksS -b "$fixture/viewer-cookies" -o /dev/null -w '%{http_code}' -H "Origin: $(web_url)" -H 'Content-Type: application/json' --data '{"method":"backups.list"}' "$(web_url)/api/rpc")" = 403 ]
 [ "$(curl -ksS -b "$fixture/viewer-cookies" -o /dev/null -w '%{http_code}' "$(web_url)/api/backups/$backup_id")" = 403 ]
 stage=backup-restart-persistence
-compose restart web worker > "$fixture/operation.log" 2>&1
+compose restart ops > "$fixture/operation.log" 2>&1
 attempt=0
 until curl -ksSf "$(web_url)/api/health" >/dev/null 2>&1; do attempt=$((attempt+1)); [ "$attempt" -lt 60 ] || exit 1; sleep 1; done
 rpc '{"method":"backups.list"}' > "$fixture/backup-list.json"
@@ -305,12 +301,12 @@ mv "$deployment/data/ops/credentials" "$deployment/data/ops/credentials-original
 mkdir "$deployment/data/ops/credentials"
 permissions
 stage=restore-nonempty-refused
-if compose run --rm --no-deps -T init restore "$backup_id" --confirm-empty-target > "$fixture/operation.log" 2>&1; then exit 1; fi
+if compose run --rm --no-deps -T ops restore "$backup_id" --confirm-empty-target > "$fixture/operation.log" 2>&1; then exit 1; fi
 write_config pko_c 3
 sync_config
 stage=restore-empty-C
 docker exec "$redis_container" sh -c 'export REDISCLI_AUTH="$POSTGRES_PASSWORD"; redis-cli -n 3 MSET pko:restore-fixture stale unrelated:restore-fixture retained' >/dev/null
-compose run --rm --no-deps -T init restore "$backup_id" --confirm-empty-target > "$fixture/operation.log" 2>&1
+compose run --rm --no-deps -T ops restore "$backup_id" --confirm-empty-target > "$fixture/operation.log" 2>&1
 python3 "$deployment/script/start.py" > "$fixture/operation.log" 2>&1
 login
 assert_connections pko_c
@@ -333,7 +329,8 @@ docker run --rm --entrypoint sh "$image" -c '
   for path in src scripts tsconfig.json prisma.config.ts node_modules/tsx node_modules/esbuild node_modules/eslint node_modules/@vercel/nft; do
     test ! -e "/app/$path" || exit 1
   done
-  for role in runtime gateway worker bootstrap health; do test -f "/app/runtime/$role.mjs" || exit 1; done
+  for role in runtime ops health; do test -f "/app/runtime/$role.mjs" || exit 1; done
+  test ! -e /app/deploy/resources/nginx.conf
   test -f /app/prisma.config.mjs && test -f /app/node_modules/prisma/build/index.js && test -d /app/prisma/migrations
   command -v pg_dump && command -v pg_restore
 '

@@ -31,7 +31,7 @@ Web / MCP / Cron
   Linux 节点上的 Go Agent
 ```
 
-Next.js 提供界面与 API，Gateway 维护 Agent 连接，Worker 负责调度。Agent 的安装、接入和任务协议详见 [Agent 文档](agent/README.md)。
+Next.js 提供界面与 API，Gateway 维护 Agent 连接，Worker 负责调度；生产镜像以单一 `ops` 容器同进程运行上述全部角色（含启动前自动迁移与管理员初始化）。Agent 的安装、接入和任务协议详见 [Agent 文档](agent/README.md)。
 
 ## 开始部署
 

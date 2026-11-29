@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / 'config' / 'ops'
 DATA = ROOT / 'data' / 'ops'
 RESOURCES = ROOT / 'resources'
-SERVICES = ['web', 'gateway', 'worker', 'proxy', 'init']
+SERVICES = ['ops']
 DATA_DIRECTORIES = ('config', 'credentials', 'backups', 'releases', 'updates')
 LEGACY_KEYS = {'APP_ORIGIN', 'ALLOW_INSECURE_BACKENDS', 'GATEWAY_PUBLIC_URL', 'ENROLL_PUBLIC_URL',
                'GATEWAY_HOST', 'GATEWAY_BIND', 'GATEWAY_PORT', 'ENROLL_PORT', 'PKI_DIR', 'PKI_HOSTS',
@@ -52,7 +52,7 @@ def run(action, version=None):
         compose('ps', '-a', images=images, source=source)
         compose('images', images=images, source=source)
     elif action == 'stop':
-        compose('stop', *SERVICES, images=images, source=source)
+        stop_services(images=images, source=source)
     elif action == 'mirrors':
         platform = docker_platform()
         candidates = mirrors.read_settings(CONFIG / 'mirrors.conf')
@@ -63,7 +63,7 @@ def run(action, version=None):
     elif action == 'update':
         images = mirrors.prepare_images(originals, CONFIG / 'mirrors.conf', docker_platform())
         # 失败的拉取不会改写版本、选源结果或停止正在运行的服务。
-        compose('stop', *SERVICES, images=images, version=version)
+        stop_services(images=images, version=version)
         replace_version(version)
         sync()
         save_images(originals, images)
@@ -73,7 +73,7 @@ def run(action, version=None):
         sync()
         compose('config', '--quiet', images=images)
         if action == 'restart':
-            compose('stop', *SERVICES, images=images)
+            stop_services(images=images)
         start(images)
 
 
@@ -127,7 +127,7 @@ def prepare():
             lines = [line for line in legacy.read_text().splitlines()
                      if line.split('=', 1)[0].strip().lstrip('#').strip() not in LEGACY_KEYS]
             if name == 'compose.env':
-                lines = [line for line in lines if line.split('=', 1)[0].strip() not in {'WEB_BIND', 'WEB_PORT'}]
+                lines = [line for line in lines if line.split('=', 1)[0].strip() not in {'WEB_BIND', 'WEB_PORT', 'PIPKEROPS_PROXY_IMAGE'}]
                 lines += ['WEB_BIND=127.0.0.1', 'WEB_PORT=8080']
             atomic_write(target, '\n'.join(lines) + '\n')
         else:
@@ -160,13 +160,12 @@ def sync():
 
 def compose(*args, version=None, images=None, source=None, capture=False):
     env = os.environ.copy()
-    env.update(DEPLOY_CONFIG=str(DATA / 'config'), DEPLOY_DATA=str(DATA), DEPLOY_NGINX=str(RESOURCES / 'nginx.conf'))
+    env.update(DEPLOY_CONFIG=str(DATA / 'config'), DEPLOY_DATA=str(DATA))
     if version:
         env['PIPKEROPS_VERSION'] = version
     if images:
         # 选源结果只覆盖本次 Compose 参数，原始仓库配置保留。
         env['PIPKEROPS_IMAGE'], env['PIPKEROPS_VERSION'] = images['ops'].rsplit(':', 1)
-        env['PIPKEROPS_PROXY_IMAGE'] = images['proxy']
     return subprocess.run(['docker', 'compose', '--project-directory', str(ROOT), '--env-file', str(source or CONFIG / 'compose.env'),
                            '-f', str(RESOURCES / 'compose.yaml'), *args], check=True, env=env,
                           capture_output=capture, text=True)
@@ -177,7 +176,7 @@ def configuration(version=None, source=None):
 
 
 def configured_images(settings):
-    return {'ops': settings['services']['web']['image'], 'proxy': settings['services']['proxy']['image']}
+    return {'ops': settings['services']['ops']['image']}
 
 
 def docker_platform():
@@ -212,9 +211,16 @@ def require_local_images(images):
             raise RuntimeError(f'缺少本地镜像 {reference}，请先停止服务并执行“安装 Ops”，或通过“更新”准备目标版本。')
 
 
+def stop_services(images=None, source=None, version=None):
+    compose('stop', images=images, source=source, version=version)
+    running = compose('ps', '--status', 'running', '--quiet', images=images, source=source, version=version, capture=True).stdout.split()
+    if running:
+        # 跨代升级时 Compose stop 不处理已移除服务的孤儿容器，逐个停止以释放端口。
+        subprocess.run(['docker', 'stop', *running], check=True)
+
+
 def start(images):
-    compose('up', '--pull', 'never', '--no-build', '--no-deps', '--force-recreate', '--exit-code-from', 'init', 'init', images=images)
-    compose('up', '--pull', 'never', '--no-build', '-d', '--wait', '--wait-timeout', '120', 'web', 'gateway', 'worker', 'proxy', images=images)
+    compose('up', '--pull', 'never', '--no-build', '--remove-orphans', '-d', '--wait', '--wait-timeout', '120', *SERVICES, images=images)
     print('PipkerOps 已启动。HTTP 页面可访问，业务接口要求外部 HTTPS；代理配置示例见 resources/reverse-proxy.conf.example。')
 
 

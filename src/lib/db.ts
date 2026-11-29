@@ -9,7 +9,9 @@ export function createDatabaseClient(connectionString: string) {
       connectionString,
       options: "-c timezone=UTC",
       application_name: `pipkerops-${process.env.PIPKEROPS_ROLE ?? "development"}`,
-      max: 5,
+      max: ["ops", "backend"].includes(process.env.PIPKEROPS_ROLE ?? "")
+        ? 8
+        : 5,
       connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 10000,
     }),

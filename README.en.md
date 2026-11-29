@@ -31,7 +31,7 @@ Web / MCP / Cron
  Go Agent on each Linux node
 ```
 
-Next.js provides the UI and API, the Gateway maintains Agent connections, and the Worker handles scheduling. See the [Agent documentation](agent/README.md) for installation, connection, and the task protocol.
+Next.js provides the UI and API, the Gateway maintains Agent connections, and the Worker handles scheduling; in production, a single `ops` container runs all of these roles in one process (including pre-listen automatic migrations and admin bootstrap). See the [Agent documentation](agent/README.md) for installation, connection, and the task protocol.
 
 ## Deploy
 

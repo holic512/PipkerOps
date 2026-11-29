@@ -120,14 +120,12 @@ class MirrorSelectionTest(unittest.TestCase):
         self.path = Path(self.temp.name) / 'mirrors.conf'
 
     def test_repository_mapping_and_custom_images_do_not_use_public_proxies(self):
-        self.path.write_text('GHCR_MIRRORS="ghcr.nju.edu.cn, m.daocloud.io/ghcr.io"\nOPS_REPOSITORIES=registry.cn-hangzhou.aliyuncs.com/team/pipkerops\n')
+        self.path.write_text('GHCR_MIRRORS="ghcr.nju.edu.cn, m.daocloud.io/ghcr.io"\nOPS_REPOSITORIES=registry.cn-hangzhou.aliyuncs.com/team/pipkerops\nDOCKER_HUB_MIRRORS=docker.nju.edu.cn\nNGINX_REPOSITORIES=\n')
         settings = mirrors.read_settings(self.path)
         refs = mirrors.candidates('ghcr.io/holic512/pipkerops:0.1.4', 'ops', settings)
         self.assertIn('ghcr.nju.edu.cn/holic512/pipkerops:0.1.4', refs)
         self.assertIn('m.daocloud.io/ghcr.io/holic512/pipkerops:0.1.4', refs)
         self.assertIn('registry.cn-hangzhou.aliyuncs.com/team/pipkerops:0.1.4', refs)
-        proxy = mirrors.candidates('nginx:1.28-alpine-slim', 'proxy', settings)
-        self.assertIn('m.daocloud.io/docker.io/library/nginx:1.28-alpine-slim', proxy)
         custom = 'private.example/team/pipkerops:0.1.4'
         self.assertEqual(mirrors.candidates(custom, 'ops', settings), [custom])
 
@@ -151,17 +149,20 @@ class MirrorSelectionTest(unittest.TestCase):
         self.assertEqual([entry['image'] for entry in ordered], ['fast-response', 'slow-response', 'slow-transfer'])
 
     def test_pull_failure_falls_back_and_private_repository_uses_docker_login(self):
-        images = {'ops': 'ghcr.io/holic512/pipkerops:test', 'proxy': 'private.example/nginx:test'}
+        images = {'ops': 'ghcr.io/holic512/pipkerops:test'}
         def ranking(original, component, *_):
-            return [{'image': 'fast.example/image:test'}, {'image': 'next.example/image:test'}] if component == 'ops' else [{'image': original}]
+            return [{'image': 'fast.example/image:test'}, {'image': 'next.example/image:test'}]
         def pull(command, **_):
             if command[-1] == 'fast.example/image:test':
                 raise subprocess.CalledProcessError(1, command)
         with patch.object(mirrors, 'rank', side_effect=ranking), patch.object(mirrors.subprocess, 'run', side_effect=pull) as command, patch.object(mirrors, 'local_image', return_value=True), contextlib.redirect_stdout(io.StringIO()):
             selected = mirrors.prepare_images(images, self.path, 'linux/amd64')
         self.assertEqual(selected['ops'], 'next.example/image:test')
-        self.assertEqual(selected['proxy'], images['proxy'])
-        self.assertEqual(command.call_args_list[-1].args[0], ['docker', 'pull', '--platform', 'linux/amd64', images['proxy']])
+        self.assertEqual(command.call_args_list[-1].args[0], ['docker', 'pull', '--platform', 'linux/amd64', 'next.example/image:test'])
+        custom = {'ops': 'private.example/pipkerops:test'}
+        with patch.object(mirrors, 'rank', return_value=[{'image': custom['ops']}]), patch.object(mirrors.subprocess, 'run') as custom_pull, patch.object(mirrors, 'local_image', return_value=True), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mirrors.prepare_images(custom, self.path, 'linux/amd64'), custom)
+        self.assertEqual(custom_pull.call_args.args[0], ['docker', 'pull', '--platform', 'linux/amd64', custom['ops']])
 
     def test_exhausted_sources_fail_and_preloaded_images_skip_network(self):
         images = {'ops': 'ghcr.io/holic512/pipkerops:test'}

@@ -14,11 +14,11 @@ Ops 0.1.23 将后台制品下载时限调整为总计5分钟，发布列表/清�
 sudo python3 /opt/pipkerops/deploy/menu.py
 ```
 
-选择“主控管理 → 安装 Ops（不启动）”。安装检查现有 Docker Engine、Compose 和 daemon，创建配置及数据目录，准备 Ops 和 Nginx 镜像，成功后登记安装；不安装 Docker，不连接数据库，不执行数据库迁移，也不创建或启动容器。已有服务运行时须先停止才能重新安装。
+选择“主控管理 → 安装 Ops（不启动）”。安装检查现有 Docker Engine、Compose 和 daemon，创建配置及数据目录，准备 Ops 单容器镜像，成功后登记安装；不安装 Docker，不连接数据库，不执行数据库迁移，也不创建或启动容器。已有服务运行时须先停止才能重新安装。
 
-然后手动编辑 `config/ops/app.conf` 和 `config/ops/compose.env`，再选择“启动”。应用配置依次为数据库、缓存 Redis、初始管理员、持久目录、后台任务；TLS 参数与各自后端相邻。启动才进行数据库迁移和管理员初始化，并只使用已准备的本地镜像。缺少镜像时先停止服务、重新安装；需要切换版本时使用“更新”。重复安装保留实际配置和数据，已有本地镜像可直接复用。
+然后手动编辑 `config/ops/app.conf` 和 `config/ops/compose.env`，再选择“启动”。应用配置依次为数据库、缓存 Redis、初始管理员、持久目录、后台任务；TLS 参数与各自后端相邻。启动前 `ops` 单容器在 PostgreSQL 建议锁保护下按 `AUTO_MIGRATE` 与 `AUTO_BOOTSTRAP` 开关自动、幂等地完成数据库迁移和初始管理员创建，并在同一进程内运行 Next.js Web/API、Agent Gateway（含 `/api/terminal/ws`）及后台 Worker；只使用已准备的本地镜像。缺少镜像时先停止服务、重新安装；需要切换版本时使用“更新”。重复安装保留实际配置和数据，已有本地镜像可直接复用。
 
-Ops 0.1.9 的 standalone 运行入口与部署脚本 0.1.2 配套。已有部署先更新脚本，再通过“更新”切换 Ops 至 0.1.9 或更新版本；完成镜像切换后再执行普通重启。新 Compose 的 Gateway 健康检查使用镜像内预编译的 JavaScript，旧版 Ops 镜像没有该入口。实际 `compose.env` 保留用户已设置的版本，不会被示例配置覆盖。
+单容器精简架构的 Ops（0.1.29 及以上）与部署脚本 0.1.6 及以上配套，已彻底移除独立 `init` 容器和内部 Nginx `proxy` 容器。已有旧版 5 容器部署升级时，须先更新部署脚本，再立即执行 `ops.update`（或 `script/update.py`）切换至新版单容器镜像；更新脚本会先停止并清理遗留的 `init`/`web`/`gateway`/`worker`/`proxy` 容器，再启动单一 `ops` 容器。实际 `compose.env` 保留用户已设置的版本，不会被示例配置覆盖。
 
 数据库与 Redis 是否使用 TLS 完全由 `DATABASE_SSL_MODE`、`REDIS_TLS` 决定，生产环境也支持 `disable`、`false`，不需要额外开关。启用 TLS 时仍可指定各自 CA。脚本不处理 Web TLS，不要求提供域名或证书。私有镜像需要先由执行部署命令的账户完成对应仓库的 `docker login`。
 
@@ -36,20 +36,18 @@ sudo python3 /opt/pipkerops/deploy/script/start.py
 
 ## 国内镜像源与测速
 
-安装和更新分别为 Ops（GHCR）及 Nginx（Docker Hub）获取目标版本、Docker Engine 架构对应的 manifest，限量下载最多 1 MiB 镜像层，显示响应耗时和速率，按速率降序、响应耗时升序选择候选。每个网络请求最多等待 4 秒，候选测速阶段预算 12 秒，每次完整拉取最多 600 秒；失败项会跳过，完整拉取失败按排名尝试下一项。全部失败则操作失败，更新不会停止原服务。
+安装和更新为 Ops（GHCR）获取目标版本、Docker Engine 架构对应的 manifest，限量下载最多 1 MiB 镜像层，显示响应耗时和速率，按速率降序、响应耗时升序选择候选。每个网络请求最多等待 4 秒，候选测速阶段预算 12 秒，每次完整拉取最多 600 秒；失败项会跳过，完整拉取失败按排名尝试下一项。全部失败则操作失败，更新不会停止原服务。
 
 `config/ops/mirrors.conf` 使用 `键=值`，多个地址以英文逗号分隔，不包含协议、版本或凭据：
 
 | 配置项 | 用途 |
 | --- | --- |
 | `GHCR_MIRRORS` | GHCR 代理前缀，默认南京大学和 DaoCloud |
-| `DOCKER_HUB_MIRRORS` | Docker Hub 代理前缀，默认南京大学、DaoCloud 和腾讯云内网候选 |
 | `OPS_REPOSITORIES` | 已同步的 Ops 完整仓库路径，不含版本 |
-| `NGINX_REPOSITORIES` | 已同步的 Nginx 完整仓库路径，不含版本 |
 
-例如 `m.daocloud.io/ghcr.io` 会映射为 `m.daocloud.io/ghcr.io/holic512/pipkerops:<版本>`，Docker Hub 的官方 Nginx 使用 `library/nginx` 路径。阿里云、华为云账号专属 Docker Hub 加速地址可追加到 `DOCKER_HUB_MIRRORS`；其云环境、白名单及缓存范围限制仍然适用，不当作 GHCR 通用代理。已同步到阿里云 ACR、腾讯云 TCR 或华为云 SWR 的公开仓库可填入对应 `*_REPOSITORIES`，必须自行提供相同版本标签和目标架构。公共候选最终是否可用，以目标主机测速和实际拉取为准。
+例如 `m.daocloud.io/ghcr.io` 会映射为 `m.daocloud.io/ghcr.io/holic512/pipkerops:<版本>`。已同步到阿里云 ACR、腾讯云 TCR 或华为云 SWR 的公开仓库可填入 `OPS_REPOSITORIES`，必须自行提供相同版本标签和目标架构。存量配置文件若保留历史 `DOCKER_HUB_MIRRORS`、`NGINX_REPOSITORIES`，脚本会自动忽略而不中断升级。公共候选最终是否可用，以目标主机测速和实际拉取为准。
 
-某项留空表示关闭该项候选，原始官方源仍参与测速。默认公开仓库之外的自定义镜像直接交给 Docker 拉取，不经过公共代理；需要认证时使用执行脚本账户已有的 Docker 登录。通过 `compose.env` 的 `PIPKEROPS_IMAGE` 指定不含版本的 Ops 仓库，通过 `PIPKEROPS_PROXY_IMAGE` 指定含版本的完整 Nginx 镜像。
+某项留空表示关闭该项候选，原始官方源仍参与测速。默认公开仓库之外的自定义镜像直接交给 Docker 拉取，不经过公共代理；需要认证时使用执行脚本账户已有的 Docker 登录。通过 `compose.env` 的 `PIPKEROPS_IMAGE` 指定不含版本的 Ops 仓库。
 
 原始镜像配置保留，选源结果单独保存在 `data/ops/image-sources.json`，由脚本调用 Compose 时注入。镜像配置或目标版本变化后，旧选源结果不再覆盖该镜像。普通启动、停止和重启不会访问镜像源。直接调用 Compose 不会读取选源结果，正常运维请使用脚本入口。
 
@@ -115,10 +113,10 @@ sudo python3 /opt/pipkerops/deploy/script/update.py 0.1.4
 sudo python3 /opt/pipkerops/deploy/script/update_scripts.py /tmp/upload/pipkerops-deploy-0.1.1.tar.gz <SHA256>
 ```
 
-系统备份包含数据库和节点连接凭证，属于私密文件。新归档格式为 2；旧格式备份请用对应旧版本恢复后再迁移。离线恢复仅接受空数据库和空凭证目录，恢复中的在途任务标记 UNKNOWN，保留对账。
+系统备份包含数据库和节点连接凭证，属于私密文件。新归档格式为 2；旧格式备份请用对应旧版本恢复后再迁移。离线恢复仅接受空数据库和空凭证目录，需先停止服务后通过 `docker compose ... run --rm --no-deps -T ops restore <备份ID> --confirm-empty-target` 执行（在自动迁移之前运行），恢复中的在途任务标记 UNKNOWN，保留对账。
 
 ## 升级到 Redis Session 与分层监控
 
-本次数据库迁移会删除旧 Session 表。先备份，停止旧 Web/Gateway/Worker，使用配套 Ops 镜像执行 init 迁移，再统一启动新服务；所有用户重新登录。不要在混合新旧鉴权进程运行时迁移或依赖旧数据库会话回退。Redis 丢失登录态要求重新登录，不从数据库恢复 Session。
+本次数据库迁移会删除旧 Session 表。先备份，停止旧服务，使用配套新版 Ops 镜像启动（`ops` 单容器在建议锁内自动执行迁移后再提供服务）；所有用户重新登录。不要在混合新旧鉴权进程运行时迁移或依赖旧数据库会话回退。Redis 丢失登录态要求重新登录，不从数据库恢复 Session。
 
-先部署 Ops 0.1.17，再在隔离环境验证 Agent 0.1.5，之后逐节点升级。部署脚本0.1.5的 Nginx 禁用代理缓冲以支持 SSE；外层 HTTPS 代理同样应禁用缓冲并保持长连接。旧 Agent 可继续以15秒完整采样工作，缺少新指标时页面明确提示。普通资源操作仍使用已确认实例身份，升级不修改业务容器。
+已移除容器内一层 Nginx 后，Node 服务直接向外部代理流式输出 SSE，外层 HTTPS 代理仍应禁用缓冲（`proxy_buffering off`）并保持 WebSocket 长连接。旧 Agent 可继续以15秒完整采样工作，缺少新指标时页面明确提示。普通资源操作仍使用已确认实例身份，升级不修改业务容器。

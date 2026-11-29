@@ -21,11 +21,9 @@ try {
   const { metafile } = await build({
     absWorkingDir: root,
     entryPoints: {
-      "runtime/gateway": "src/server/gateway.ts",
-      "runtime/worker": "src/server/worker.ts",
+      "runtime/ops": "src/server/ops.ts",
       "runtime/runtime": "deploy/resources/runtime.ts",
       "runtime/health": "deploy/resources/health.ts",
-      "runtime/bootstrap": "scripts/bootstrap.ts",
       "prisma.config": "prisma.config.ts",
     },
     outdir: temporary,

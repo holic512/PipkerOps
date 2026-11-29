@@ -40,7 +40,7 @@ export function runtimeFixture(gatewayPort: number) {
   return {
     directory,
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
-    start: (role: "gateway" | "worker") =>
+    start: (role: "gateway" | "worker" | "backend") =>
       spawn(
         process.execPath,
         [

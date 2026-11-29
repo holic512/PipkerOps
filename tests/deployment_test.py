@@ -174,7 +174,7 @@ class LegacyDeploymentTest(unittest.TestCase):
             (root / 'config').mkdir()
             (root / 'VERSION').write_text('0.1.0\n')
             app = 'DATABASE_HOST=postgres\nDATABASE_PASSWORD="fixture-preserved"\nGATEWAY_PORT=9443\nENROLL_PORT=9444\nAPP_ORIGIN=https://old.example\nPKI_DIR=./.data/pki\n'
-            compose = 'PIPKEROPS_IMAGE=custom/pipkerops\nPIPKEROPS_VERSION=0.1.2\nWEB_BIND=0.0.0.0\nWEB_PORT=443\nGATEWAY_PORT=9443\n'
+            compose = 'PIPKEROPS_IMAGE=custom/pipkerops\nPIPKEROPS_VERSION=0.1.2\nPIPKEROPS_PROXY_IMAGE=nginx:1.28-alpine-slim\nWEB_BIND=0.0.0.0\nWEB_PORT=443\nGATEWAY_PORT=9443\n'
             (root / 'config/app.conf').write_text(app)
             (root / 'config/compose.env').write_text(compose)
             with patch.object(core, 'ROOT', root), patch.object(core, 'CONFIG', root / 'config/ops'), patch.object(core, 'DATA', root / 'data/ops'):
@@ -189,6 +189,7 @@ class LegacyDeploymentTest(unittest.TestCase):
             self.assertIn('WEB_BIND=127.0.0.1\nWEB_PORT=8080', migrated)
             self.assertIn('PIPKEROPS_VERSION=0.1.2', migrated)
             self.assertNotIn('GATEWAY_PORT=', migrated)
+            self.assertNotIn('PIPKEROPS_PROXY_IMAGE=', migrated)
 
 
 class ComponentVersionTest(unittest.TestCase):
