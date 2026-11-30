@@ -25,7 +25,7 @@ import {
   type DockerMethod,
 } from "../docker-contracts";
 
-const operationSelect = {
+export const operationSummarySelect = {
   id: true,
   method: true,
   nodeId: true,
@@ -35,13 +35,17 @@ const operationSelect = {
   target: true,
   action: true,
   status: true,
-  output: true,
-  error: true,
-  result: true,
   truncated: true,
   startedAt: true,
   finishedAt: true,
   createdAt: true,
+} as const;
+
+const operationSelect = {
+  ...operationSummarySelect,
+  output: true,
+  error: true,
+  result: true,
 } as const;
 const active = ["REQUESTED", "RUNNING", "UNKNOWN"] as const;
 
@@ -54,22 +58,11 @@ export async function executeDocker(
     const nodeId = params.nodeId as string;
     authorize(actor, "docker:read", nodeId);
     return db().dockerOperation.findMany({
-      where: { nodeId },
-      select: {
-        id: true,
-        method: true,
-        nodeId: true,
-        resourceId: true,
-        resolvedContainerIds: true,
-        source: true,
-        target: true,
-        action: true,
-        status: true,
-        truncated: true,
-        startedAt: true,
-        finishedAt: true,
-        createdAt: true,
+      where: {
+        nodeId,
+        method: { in: ["docker.action", "docker.pull", "compose.deploy"] },
       },
+      select: operationSummarySelect,
       orderBy: { createdAt: "desc" },
       take: 50,
     });
@@ -112,7 +105,11 @@ export async function executeDocker(
   let resolvedContainerIds: string[] = [];
   if (method === "docker.action" && !operationResourceId) {
     const first = await db().resource.findFirst({
-      where: { nodeId: nodeId as string, strategy: { not: "unconfirmed" } },
+      where: {
+        nodeId: nodeId as string,
+        strategy: { not: "unconfirmed" },
+        type: { not: "systemd" },
+      },
     });
     if (
       first &&
@@ -120,7 +117,7 @@ export async function executeDocker(
     )
       throw new ApiError(409, "节点资源发现失败，请恢复采集后重试");
     const resources = await db().resource.findMany({
-      where: { nodeId: nodeId as string },
+      where: { nodeId: nodeId as string, type: { not: "systemd" } },
     });
     const found = resources.filter(
       (r) =>
@@ -284,9 +281,133 @@ export async function executeDocker(
   // A repeated request only reconciles its original execution, never resends a command.
   if (operation.id !== candidateId)
     return reconcileOperation(operation.id, operation.nodeId);
+  await dispatchOperationSnapshot(
+    actor,
+    bundle,
+    "/v1/docker/operations",
+    operation,
+    method,
+    payload,
+  );
+  return readOperation(operation.id);
+}
+
+export async function executeSystemdOperation(
+  actor: Actor,
+  params: {
+    nodeId: string;
+    resourceId: string;
+    unitName: string;
+    action: "start" | "stop" | "restart" | "reload" | "enable" | "disable";
+    confirmed?: boolean;
+    idempotencyKey: string;
+  },
+) {
+  const { nodeId, resourceId, unitName, action, confirmed, idempotencyKey } =
+    params;
+  authorize(actor, "system:write", nodeId, true);
+  confirm(confirmed);
+  const method = "systemd.action";
+  const payload = { name: unitName, action };
+  const requestHash = hashToken(
+    canonicalJson({
+      method,
+      nodeId,
+      payload,
+      actorId: actor.userId,
+      apiKeyId: actor.apiKeyId ?? null,
+      resourceId,
+    }),
+  );
+  const original = await db().dockerOperation.findUnique({
+    where: { idempotencyKey },
+  });
+  if (original) {
+    if (original.requestHash !== requestHash)
+      throw new ApiError(409, "请求标识已用于其他服务操作，请核对原请求");
+    return getDockerOperation(actor, original.id);
+  }
+  const resolved = await resolveResource(actor, resourceId, unitName);
+  if (resolved.nodeId !== nodeId || resolved.type !== "systemd")
+    throw new ApiError(409, "systemd 资源与请求不匹配");
+  const bundle = await dockerConnection(nodeId);
+  const affectedResources = await db().resource.findMany({
+    where: { id: resourceId },
+    include: {
+      applications: {
+        include: { application: { select: { name: true } } },
+      },
+    },
+  });
+  const candidateId = randomUUID();
+  const operation = await db().$transaction(async (tx) => {
+    const stored = await tx.dockerOperation.upsert({
+      where: { idempotencyKey },
+      update: {},
+      create: {
+        id: candidateId,
+        method,
+        nodeId,
+        resourceId,
+        resolvedContainerIds: [resolved.instanceId],
+        actorId: actor.userId,
+        apiKeyId: actor.apiKeyId,
+        source: actor.apiKeyId ? "MCP" : "WEB",
+        target: resolved.instanceId,
+        action,
+        idempotencyKey,
+        requestHash,
+      },
+    });
+    if (stored.requestHash !== requestHash)
+      throw new ApiError(409, "请求标识已用于其他服务操作，请核对原请求");
+    if (stored.id === candidateId)
+      await tx.auditEvent.create({
+        data: {
+          actorId: actor.userId,
+          apiKeyId: actor.apiKeyId,
+          action: method,
+          resourceType: "DockerOperation",
+          resourceId: stored.id,
+          nodeId: stored.nodeId,
+          detail: {
+            target: stored.target,
+            action: stored.action,
+            resourceId: stored.resourceId,
+            instanceIds: [resolved.instanceId],
+            affectedResourceIds: affectedResources.map((r) => r.id),
+            affectedApplications: affectedResources.flatMap((r) =>
+              r.applications.map((a) => a.application.name),
+            ),
+          },
+        },
+      });
+    return stored;
+  });
+  if (operation.id !== candidateId)
+    return reconcileOperation(operation.id, operation.nodeId);
+  await dispatchOperationSnapshot(
+    actor,
+    bundle,
+    "/v1/systemd/operations",
+    operation,
+    method,
+    payload,
+  );
+  return readOperation(operation.id);
+}
+
+async function dispatchOperationSnapshot(
+  actor: Actor,
+  bundle: Awaited<ReturnType<typeof dockerConnection>>,
+  path: string,
+  operation: { id: string; nodeId: string; target: string; action: string | null },
+  method: string,
+  payload: Record<string, unknown>,
+) {
   try {
     const snapshot = dockerSnapshotSchema.parse(
-      await agentDockerRequest(bundle, "/v1/docker/operations", {
+      await agentDockerRequest(bundle, path, {
         id: operation.id,
         method,
         params: payload,
@@ -330,16 +451,19 @@ export async function executeDocker(
         });
     });
   }
-  return readOperation(operation.id);
 }
 
 export async function getDockerOperation(actor: Actor, id: string) {
   const operation = await db().dockerOperation.findUnique({
     where: { id },
-    select: { nodeId: true },
+    select: { nodeId: true, method: true },
   });
-  if (!operation) throw new ApiError(404, "Docker 操作记录不存在");
-  authorize(actor, "docker:read", operation.nodeId);
+  if (!operation) throw new ApiError(404, "操作记录不存在");
+  authorize(
+    actor,
+    operation.method === "systemd.action" ? "system:read" : "docker:read",
+    operation.nodeId,
+  );
   return reconcileOperation(id, operation.nodeId);
 }
 
@@ -348,11 +472,12 @@ async function reconcileOperation(id: string, nodeId: string) {
   if (!active.includes(operation.status as (typeof active)[number]))
     return operation;
   try {
+    const path =
+      operation.method === "systemd.action"
+        ? `/v1/systemd/operations/${id}`
+        : `/v1/docker/operations/${id}`;
     const snapshot = dockerSnapshotSchema.parse(
-      await agentDockerRequest(
-        await dockerConnection(nodeId),
-        `/v1/docker/operations/${id}`,
-      ),
+      await agentDockerRequest(await dockerConnection(nodeId), path),
     );
     if (snapshot.id !== id)
       throw new ApiError(502, "Agent 返回的操作身份不匹配");
@@ -391,7 +516,7 @@ function readOperation(id: string) {
   });
 }
 
-async function dockerConnection(nodeId: string) {
+export async function dockerConnection(nodeId: string) {
   const node = await db().node.findUnique({
     where: { id: nodeId },
     select: {

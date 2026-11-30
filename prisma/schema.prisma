@@ -416,6 +416,9 @@ model Resource {
   service          String?
   containerName    String?
   labelValue       String?
+  imageName        String?
+  imageTag         String?
+  unitName         String?
   identification   String   @default("UNCONFIRMED")
   runtimeState     String   @default("UNKNOWN")
   instances        Json     @default("[]")

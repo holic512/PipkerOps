@@ -136,67 +136,61 @@ func dockerWriteMethod(method string) bool {
 	return method == "docker.action" || method == "docker.pull" || method == "compose.deploy"
 }
 
-func (c *Client) handleDocker(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/docker/operations/") {
-		snapshot, err := c.docker.snapshot(strings.TrimPrefix(r.URL.Path, "/v1/docker/operations/"))
-		if err != nil {
-			status := http.StatusBadRequest
-			if os.IsNotExist(err) {
-				status = http.StatusNotFound
-			}
-			dockerError(w, status, err)
-			return
+type directRequest struct {
+	ID     string          `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+func (c *Client) handleDirectOperationGet(w http.ResponseWriter, r *http.Request, prefix string) {
+	snapshot, err := c.docker.snapshot(strings.TrimPrefix(r.URL.Path, prefix))
+	if err != nil {
+		status := http.StatusBadRequest
+		if os.IsNotExist(err) {
+			status = http.StatusNotFound
 		}
-		writeJSON(w, snapshot)
+		dockerError(w, status, err)
 		return
 	}
-	if r.Method != http.MethodPost || (r.URL.Path != "/v1/docker/query" && r.URL.Path != "/v1/docker/operations") {
-		http.NotFound(w, r)
-		return
-	}
-	var input struct {
-		ID     string          `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
+	writeJSON(w, snapshot)
+}
+
+func decodeDirectRequest(w http.ResponseWriter, r *http.Request) (directRequest, bool) {
+	var input directRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
 		dockerError(w, 400, err)
-		return
+		return input, false
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		dockerError(w, 400, errors.New("expected one JSON request"))
-		return
+		return input, false
 	}
 	if len(input.Params) == 0 {
 		input.Params = json.RawMessage(`{}`)
 	}
-	if r.URL.Path == "/v1/docker/query" {
-		if !dockerReadMethod(input.Method) {
-			dockerError(w, 400, errors.New("unsupported Docker query"))
-			return
-		}
-		if !c.reserveDocker() {
-			dockerError(w, 409, errors.New("Agent busy or maintenance in progress"))
-			return
-		}
-		defer c.releaseDocker()
-		queryCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		result, err := c.executor.queryDocker(queryCtx, input.Method, input.Params)
-		if err != nil {
-			dockerError(w, 422, err)
-			return
-		}
-		writeJSON(w, result)
+	return input, true
+}
+
+func (c *Client) runDirectQuery(w http.ResponseWriter, r *http.Request, query func(context.Context) (any, error)) {
+	if !c.reserveDocker() {
+		dockerError(w, 409, errors.New("Agent busy or maintenance in progress"))
 		return
 	}
-	if !dockerWriteMethod(input.Method) || !dockerOperationID.MatchString(input.ID) {
-		dockerError(w, 400, errors.New("invalid Docker operation"))
+	defer c.releaseDocker()
+	queryCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	result, err := query(queryCtx)
+	if err != nil {
+		dockerError(w, 422, err)
 		return
 	}
+	writeJSON(w, result)
+}
+
+func (c *Client) startDirectOperation(ctx context.Context, w http.ResponseWriter, input directRequest) {
 	var params any
 	if err := json.Unmarshal(input.Params, &params); err != nil {
 		dockerError(w, 400, err)
@@ -243,6 +237,36 @@ func (c *Client) handleDocker(ctx context.Context, w http.ResponseWriter, r *htt
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, record.Snapshot)
+}
+
+func (c *Client) handleDocker(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/docker/operations/") {
+		c.handleDirectOperationGet(w, r, "/v1/docker/operations/")
+		return
+	}
+	if r.Method != http.MethodPost || (r.URL.Path != "/v1/docker/query" && r.URL.Path != "/v1/docker/operations") {
+		http.NotFound(w, r)
+		return
+	}
+	input, ok := decodeDirectRequest(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.Path == "/v1/docker/query" {
+		if !dockerReadMethod(input.Method) {
+			dockerError(w, 400, errors.New("unsupported Docker query"))
+			return
+		}
+		c.runDirectQuery(w, r, func(queryCtx context.Context) (any, error) {
+			return c.executor.queryDocker(queryCtx, input.Method, input.Params)
+		})
+		return
+	}
+	if !dockerWriteMethod(input.Method) || !dockerOperationID.MatchString(input.ID) {
+		dockerError(w, 400, errors.New("invalid Docker operation"))
+		return
+	}
+	c.startDirectOperation(ctx, w, input)
 }
 
 func dockerError(w http.ResponseWriter, status int, err error) {

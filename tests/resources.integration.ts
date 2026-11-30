@@ -30,12 +30,13 @@ const container = (
   id: string,
   name: string,
   labels: Record<string, string> = {},
+  image = "test-image",
 ) =>
   dockerContainerSchema.parse({
     id,
     name,
     labels,
-    image: "test-image",
+    image,
     state: "running",
     status: "Up",
     ports: null,
@@ -64,9 +65,25 @@ test(
       const files = pkiFiles();
       const accessKey = randomToken();
       const label = { "pipkerops.resource-id": "persisted-in-deployment" };
-      let containers: DockerContainer[] = [
+      let containers: (DockerContainer & { psImage?: string })[] = [
         container("container-a", "api", label),
       ];
+      const systemdServices = [
+        {
+          name: "nginx.service",
+          loadState: "loaded",
+          activeState: "active",
+          subState: "running",
+          unitFileState: "enabled",
+          description: "Nginx HTTP Server",
+          mainPid: 4242,
+          exitCode: 0,
+          result: "success",
+          fragmentPath: "/lib/systemd/system/nginx.service",
+        },
+      ];
+      let systemdSupported = true;
+      const systemdOps = new Map<string, unknown>();
       let incomplete = false;
       let collectionCount = 0;
       server = createServer(
@@ -76,16 +93,97 @@ test(
             res.writeHead(403).end();
             return;
           }
+          res.setHeader("content-type", "application/json");
+          if (req.url?.startsWith("/v1/systemd/")) {
+            if (!systemdSupported) {
+              res.writeHead(404).end(JSON.stringify({ error: "not found" }));
+              return;
+            }
+            if (req.method === "GET" && req.url.startsWith("/v1/systemd/operations/")) {
+              const id = req.url.slice("/v1/systemd/operations/".length);
+              const snap = systemdOps.get(id);
+              if (!snap) {
+                res.writeHead(404).end(JSON.stringify({ error: "missing" }));
+                return;
+              }
+              res.end(JSON.stringify(snap));
+              return;
+            }
+            let rawBody = "";
+            for await (const chunk of req) rawBody += chunk;
+            const parsed = JSON.parse(rawBody) as {
+              id?: string;
+              method: string;
+              params: { name?: string; action?: string; tail?: number };
+            };
+            if (req.url === "/v1/systemd/query") {
+              if (parsed.method === "systemd.list") {
+                res.end(JSON.stringify({ services: systemdServices }));
+              } else if (parsed.method === "systemd.inspect") {
+                const found = systemdServices.find(
+                  (item) => item.name === parsed.params.name,
+                );
+                res.end(
+                  JSON.stringify({
+                    unit: found ?? {
+                      name: parsed.params.name ?? "",
+                      loadState: "not-found",
+                      activeState: "inactive",
+                      subState: "dead",
+                      unitFileState: "",
+                      description: "",
+                    },
+                  }),
+                );
+              } else if (parsed.method === "systemd.logs") {
+                res.end(
+                  JSON.stringify({
+                    output: `2026-11-29T10:00:00+0800 node ${parsed.params.name}[4242]: ready\n`,
+                    truncated: false,
+                  }),
+                );
+              } else {
+                res.writeHead(400).end(JSON.stringify({ error: "bad systemd method" }));
+              }
+              return;
+            }
+            if (req.url === "/v1/systemd/operations" && parsed.id) {
+              const nowIso = new Date().toISOString();
+              const snap = {
+                id: parsed.id,
+                method: parsed.method,
+                status: "SUCCEEDED",
+                startedAt: nowIso,
+                finishedAt: nowIso,
+                output: "restarted",
+                error: "",
+                result: {},
+                logs: [
+                  { sequence: 1, stream: "stdout", message: "restarted\n" },
+                ],
+                truncated: false,
+              };
+              systemdOps.set(parsed.id, snap);
+              res.writeHead(202).end(JSON.stringify(snap));
+              return;
+            }
+          }
           let body = "";
           for await (const chunk of req) body += chunk;
           const { method, params } = JSON.parse(body) as {
             method: string;
             params: { id?: string };
           };
-          res.setHeader("content-type", "application/json");
           if (method === "docker.list") {
             collectionCount++;
-            res.end(JSON.stringify({ containers }));
+            res.end(
+              JSON.stringify({
+                containers: containers.map((c) => ({
+                  ...c,
+                  image: c.psImage ?? c.image,
+                })),
+              }),
+            );
           } else if (method === "docker.inspect") {
             const selected = containers.find((item) => item.id === params.id);
             if (incomplete || !selected)
@@ -99,6 +197,7 @@ test(
                     {
                       Id: selected.id,
                       Name: "/" + selected.name,
+                      Image: selected.image,
                       Config: { Labels: selected.labels },
                       State: {
                         Status: selected.state,
@@ -395,6 +494,191 @@ test(
           where: { applicationId: restrictedApp.id },
         }),
         1,
+      );
+
+      // 1. Image strategy: cross-version upgrade preserves Resource UUID & multi-app links,
+      //    and docker ps sha256 digest falls back to docker.inspect Config.Image cleanly.
+      const extraApp = await fixture.client.application.create({
+        data: { id: "app-img-2", name: "App Img 2" },
+      });
+      containers.push({
+        ...container("img-v1", "portal-1", {}, "ghcr.io/org/portal:1.0.0"),
+        psImage: "sha256:olddigest",
+      });
+      const imageResource = (await execute("resources.register", {
+        nodeId: "n",
+        containerId: "img-v1",
+        name: "Portal",
+        strategy: "image",
+        confirmed: true,
+      })) as Resource;
+      assert.equal(imageResource.imageName, "ghcr.io/org/portal");
+      assert.equal(imageResource.imageTag, null);
+      await execute("resources.associateBatch", {
+        resourceIds: [imageResource.id],
+        applicationId: "app-b",
+      });
+      await execute("resources.associateBatch", {
+        resourceIds: [imageResource.id],
+        applicationId: extraApp.id,
+      });
+
+      containers = containers.map((c) =>
+        c.id === "img-v1"
+          ? {
+              ...container(
+                "img-v2",
+                "portal-2",
+                {},
+                "ghcr.io/org/portal:2.0.0",
+              ),
+              psImage: "sha256:newdigest",
+            }
+          : c,
+      );
+      const upgraded = await resolveResource(actor, imageResource.id);
+      assert.equal(upgraded.id, imageResource.id);
+      assert.equal(upgraded.containerId, "img-v2");
+      assert.equal(upgraded.applications.length, 2);
+
+      // Adding a 2nd container with the same image triggers strict single-instance CONFLICT
+      containers.push(
+        container("img-v3", "portal-3", {}, "ghcr.io/org/portal:2.1.0"),
+      );
+      const imgConflict = (await execute("resources.discover", {
+        resourceId: imageResource.id,
+      })) as Resource;
+      assert.equal(imgConflict.identification, "CONFLICT");
+      await assert.rejects(resolveResource(actor, imageResource.id), {
+        status: 409,
+      });
+
+      // Removing duplicate & rebinding with locked Tag
+      containers = containers.filter((c) => c.id !== "img-v3");
+      const pinnedImage = (await execute("resources.rebind", {
+        resourceId: imageResource.id,
+        nodeId: "n",
+        containerId: "img-v2",
+        strategy: "image",
+        imageTag: "2.0.0",
+        confirmed: true,
+      })) as Resource;
+      assert.equal(pinnedImage.imageTag, "2.0.0");
+      assert.equal(pinnedImage.identification, "LOCATED");
+
+      // 2. systemd resource: register, inspect, logs, action, audit isolation & old Agent 404 STALE
+      const sysList = (await execute("resources.systemdList", {
+        nodeId: "n",
+      })) as { services: { name: string }[] };
+      assert.equal(sysList.services[0].name, "nginx.service");
+
+      const sysRes = (await execute("resources.register", {
+        nodeId: "n",
+        name: "Nginx Systemd",
+        strategy: "systemd",
+        unitName: "nginx.service",
+        confirmed: true,
+      })) as Resource;
+      assert.equal(sysRes.type, "systemd");
+      assert.equal(sysRes.unitName, "nginx.service");
+      assert.equal(sysRes.identification, "LOCATED");
+      assert.equal(sysRes.runtimeState, "RUNNING");
+
+      const sysLogs = (await executePlatform(actor, "resources.logs", {
+        resourceId: sysRes.id,
+        expectedInstanceId: "nginx.service",
+        tail: 50,
+      })) as { output: string };
+      assert.match(sysLogs.output, /nginx\.service\[4242\]: ready/);
+
+      const sysOp = (await executePlatform(actor, "resources.action", {
+        resourceId: sysRes.id,
+        expectedInstanceId: "nginx.service",
+        action: "restart",
+        confirmed: true,
+        idempotencyKey: "systemd-restart-key-1",
+      })) as { id: string; method: string; status: string; resourceId: string };
+      assert.equal(sysOp.method, "systemd.action");
+      assert.equal(sysOp.status, "SUCCEEDED");
+      assert.equal(sysOp.resourceId, sysRes.id);
+
+      const sysResOps = (await execute("resources.operations", {
+        resourceId: sysRes.id,
+      })) as { id: string }[];
+      assert.equal(sysResOps.length, 1);
+      assert.equal(sysResOps[0].id, sysOp.id);
+
+      const dockerOnlyOps = (await executePlatform(
+        actor,
+        "docker.operations.list",
+        { nodeId: "n" },
+      )) as { method: string }[];
+      assert.ok(dockerOnlyOps.every((op) => op.method !== "systemd.action"));
+
+      // Channel isolation: Docker failure leaves systemd LOCATED; systemd 404 leaves Docker LOCATED
+      incomplete = true;
+      await execute("resources.discover", { resourceId: imageResource.id });
+      const sysStillOk = (await execute("resources.get", {
+        resourceId: sysRes.id,
+      })) as Resource;
+      assert.equal(sysStillOk.identification, "LOCATED");
+      incomplete = false;
+      await execute("resources.discover", { resourceId: imageResource.id });
+
+      systemdSupported = false;
+      const sysStale = (await execute("resources.discover", {
+        resourceId: sysRes.id,
+      })) as Resource;
+      assert.equal(sysStale.identification, "STALE");
+      assert.match(sysStale.discoveryError ?? "", /升级 Agent/);
+      const imgStillOk = (await execute("resources.get", {
+        resourceId: imageResource.id,
+      })) as Resource;
+      assert.equal(imgStillOk.identification, "LOCATED");
+      systemdSupported = true;
+
+      // 3. resources.delete reference protection & clean deletion of unused resource
+      await assert.rejects(
+        execute("resources.delete", {
+          resourceId: sysRes.id,
+          confirmed: true,
+        }),
+        { status: 409 },
+      );
+      await assert.rejects(
+        execute("resources.delete", {
+          resourceId: imageResource.id,
+          confirmed: true,
+        }),
+        { status: 409 },
+      );
+      systemdServices.push({
+        name: "unused.service",
+        loadState: "loaded",
+        activeState: "inactive",
+        subState: "dead",
+        unitFileState: "disabled",
+        description: "Unused",
+        mainPid: 0,
+        exitCode: 0,
+        result: "success",
+        fragmentPath: "/lib/systemd/system/unused.service",
+      });
+      const unusedRes = (await execute("resources.register", {
+        nodeId: "n",
+        name: "Unused Service",
+        strategy: "systemd",
+        unitName: "unused.service",
+        confirmed: true,
+      })) as Resource;
+      const deleted = (await execute("resources.delete", {
+        resourceId: unusedRes.id,
+        confirmed: true,
+      })) as { id: string };
+      assert.equal(deleted.id, unusedRes.id);
+      assert.equal(
+        await fixture.client.resource.findUnique({ where: { id: unusedRes.id } }),
+        null,
       );
     } finally {
       if (server)

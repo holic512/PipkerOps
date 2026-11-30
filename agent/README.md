@@ -91,9 +91,9 @@ sh scripts/package-agent.sh 0.1.1 arm64
 
 单次最多返回 64 个文件系统、64 个网卡、80 个进程、256 个端口、200 个容器。进程样本不是“CPU 最高进程”排行榜。权限不足、Docker 未安装等情况写入 `collectionErrors`；失败字段不会填入模拟值。主控只有在 CPU/内存数据均有效时才可保存对应数值样本。
 
-## Docker 直接操作
+## Docker 与 systemd 直接操作
 
-0.1.2 起，交互管理无需任务：`POST /v1/docker/query` 接收 `{method,params}`，只允许 Docker/Compose 只读方法；`POST /v1/docker/operations` 接收 `{id,method,params}`，只允许 `docker.action`、`docker.pull`、`compose.deploy`，立即执行并返回操作快照（202）。`GET /v1/docker/operations/:id` 获取进度和结果。所有入口沿用受信 HTTPS/Bearer 认证。
+0.1.2 起，交互管理无需任务：`POST /v1/docker/query` 接收 `{method,params}`，只允许 Docker/Compose 只读方法；`POST /v1/docker/operations` 接收 `{id,method,params}`，只允许 `docker.action`、`docker.pull`、`compose.deploy`，立即执行并返回操作快照（202）。`GET /v1/docker/operations/:id` 获取进度和结果。0.1.10 起新增 `/v1/systemd/query`（`systemd.list` 合并 `list-units` 与 `list-unit-files`、`systemd.inspect`、`systemd.logs`）与 `/v1/systemd/operations`（`systemd.action`）及 `GET /v1/systemd/operations/:id`，并在 `/v1/info` 声明 `systemd-direct-v1` 能力。所有入口沿用受信 HTTPS/Bearer 认证。
 
 写操作先在 `<state-dir>/docker-operations/<id>.json` 同步保存请求摘要和执行记录，再运行；相同 ID/参数返回原记录，不同参数返回409。页面关闭、HTTP 断开后继续执行；Agent 重启时未完成记录标为 UNKNOWN，不重跑。查询不落日志文件。执行容量与普通任务共用四个槽位，升级/维护期间和容量满时直接409，不排队。
 

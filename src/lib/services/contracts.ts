@@ -116,9 +116,13 @@ export const METHODS = [
 ] as const;
 export type Method = (typeof METHODS)[number];
 export const mutation = (method: string) =>
-  !["resources.preview", "resources.resolve", "resources.logs"].includes(
-    method,
-  ) &&
+  ![
+    "resources.preview",
+    "resources.resolve",
+    "resources.logs",
+    "resources.operations",
+    "resources.systemdList",
+  ].includes(method) &&
   !dockerReadMethods.includes(method) &&
   ![
     "overview",

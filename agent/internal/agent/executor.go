@@ -181,9 +181,7 @@ func (e *Executor) Execute(ctx context.Context, task Task, log logFunc) (string,
 		if !serviceName.MatchString(p.Name) {
 			return "", nil, errors.New("invalid systemd service name")
 		}
-		switch p.Action {
-		case "start", "stop", "restart", "reload", "enable", "disable":
-		default:
+		if !validSystemdAction(p.Action) {
 			return "", nil, errors.New("unsupported systemd action")
 		}
 		return command("systemctl", p.Action, "--", p.Name)

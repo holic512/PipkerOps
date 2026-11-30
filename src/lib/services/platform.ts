@@ -16,8 +16,8 @@ import { randomToken, hashToken } from "../crypto";
 import * as nodes from "./nodes";
 import * as organization from "./node-organization";
 import * as backups from "./backups";
-import { executeDocker } from "./docker";
-import { executeResource, resolveResource } from "./resources";
+import { executeDocker, executeSystemdOperation } from "./docker";
+import { executeResource, readSystemdLogs, resolveResource } from "./resources";
 import { resourceMethodSchemas } from "../resource-contracts";
 import { dockerMethodSchemas, type DockerMethod } from "../docker-contracts";
 import { listReleases, previewUpdate, queueUpdate } from "./updates";
@@ -132,20 +132,59 @@ export async function execute(
       where: { id: p.resourceId as string },
     });
     if (!resource) throw new ApiError(404, "资源不存在");
-    if (method === "resources.action")
+    const expectedId = (p.expectedInstanceId ?? p.expectedContainerId) as
+      | string
+      | undefined;
+    if (!expectedId)
+      throw new ApiError(400, "请先选择并确认当前运行实例");
+    if (resource.type === "systemd") {
+      if (method === "resources.action") {
+        const action = p.action as string;
+        if (
+          !["start", "stop", "restart", "reload", "enable", "disable"].includes(
+            action,
+          )
+        )
+          throw new ApiError(400, `systemd 服务不支持操作：${action}`);
+        return executeSystemdOperation(actor, {
+          nodeId: resource.nodeId,
+          resourceId: resource.id,
+          unitName: expectedId,
+          action: action as
+            | "start"
+            | "stop"
+            | "restart"
+            | "reload"
+            | "enable"
+            | "disable",
+          confirmed: p.confirmed as boolean | undefined,
+          idempotencyKey: p.idempotencyKey as string,
+        });
+      }
+      const resolved = await resolveResource(actor, resource.id, expectedId);
+      return readSystemdLogs(
+        actor,
+        resource.nodeId,
+        resolved.instanceId,
+        p.tail as number,
+      );
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(expectedId))
+      throw new ApiError(400, "容器实例 ID 格式无效");
+    if (method === "resources.action") {
+      const action = p.action as string;
+      if (!["start", "stop", "restart", "remove"].includes(action))
+        throw new ApiError(400, `Docker 容器不支持操作：${action}`);
       return executeDocker(actor, "docker.action", {
         nodeId: resource.nodeId,
         resourceId: resource.id,
-        id: p.expectedContainerId,
-        action: p.action,
+        id: expectedId,
+        action,
         confirmed: p.confirmed,
         idempotencyKey: p.idempotencyKey,
       });
-    const resolved = await resolveResource(
-      actor,
-      resource.id,
-      p.expectedContainerId as string,
-    );
+    }
+    const resolved = await resolveResource(actor, resource.id, expectedId);
     return executeDocker(actor, "docker.logs", {
       nodeId: resource.nodeId,
       id: resolved.containerId,

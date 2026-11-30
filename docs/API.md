@@ -18,7 +18,7 @@ Web/RPC：`POST /api/rpc`，JSON `{method,params}`，成功 `{data}`，失败 `{
 | 任务/终端 | `tasks:read`、`tasks:write`、`terminal:write` |
 | 密钥/平台 | `keys:write`、`admin:write` |
 
-长期资源方法见 [RESOURCES.md](RESOURCES.md)：`resources.list/get/preview/register/update/rebind/associate/unlink/discover/resolve/logs/action`。Resource UUID 与实例 containerId 独立，应用通过共享资源选择器建立关系。
+长期资源方法见 [RESOURCES.md](RESOURCES.md)：`resources.list/get/preview/register/update/rebind/delete/operations/associate/associateBatch/unlink/discover/resolve/logs/action/systemdList`。Resource UUID 与实例 containerId / unitName 独立，应用通过共享资源选择器建立关系。
 
 ## 资源方法
 
@@ -124,7 +124,7 @@ Compose部署先暂存并校验YAML，通过后保存配置再运行`up`。语�
 
 写操作状态为 `REQUESTED`（请求中）、`RUNNING`、`SUCCEEDED`、`FAILED`、`UNKNOWN`；没有排队、领取或自动重试。相同请求身份只查询原记录，参数或调用者变化返回409。初始响应不代表完成，应使用返回 ID 读取操作日志。连接失败可能已发生实际操作，UNKNOWN 时先核对资源，不换键重提。
 
-Agent 通过 `POST /v1/docker/query` 即时读取，`POST /v1/docker/operations` 立即启动写入，`GET /v1/docker/operations/:id` 返回快照。写操作在独立 `docker-operations` 目录留存身份、日志及结果；关闭页面或 HTTP 连接不取消执行。普通任务和直接操作共用四个执行位，升级独占；忙时返回409，不进入队列。
+Agent 通过 `POST /v1/docker/query` 与 `POST /v1/systemd/query` 即时读取，`POST /v1/docker/operations` 与 `POST /v1/systemd/operations` 立即启动写入，`GET /v1/docker/operations/:id` 与 `GET /v1/systemd/operations/:id` 返回快照。写操作在独立 `docker-operations` 目录留存身份、日志及结果；关闭页面或 HTTP 连接不取消执行。普通任务和直接操作共用四个执行位，升级独占；忙时返回409，不进入队列。`/v1/info` 通过 `systemd-direct-v1` 能力标识新协议，旧版 Agent 返回 404 时由主控将对应通道资源保守标为 STALE。
 
 Gateway 接收 `docker.operation.started/log/result`，日志按 `(operationId,sequence)` 去重，结果持久化后回复 `docker.operation.ack`。断线恢复只重放执行证据；Agent 重启中断的操作标为 UNKNOWN，不重新执行。沿用命令输出大小上限，达到上限明确标记截断。自动列表/统计刷新不落持久操作记录；写入记录审计，不保存完整 YAML 或凭证。Agent 日志当前不自动清理，应监控状态目录容量。
 

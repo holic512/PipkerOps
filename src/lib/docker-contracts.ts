@@ -70,7 +70,12 @@ export const dockerLogSchema = z.object({
 const result = z.record(z.string(), z.unknown());
 export const dockerSnapshotSchema = z.object({
   id: z.uuid(),
-  method: z.enum(["docker.action", "docker.pull", "compose.deploy"]),
+  method: z.enum([
+    "docker.action",
+    "docker.pull",
+    "compose.deploy",
+    "systemd.action",
+  ]),
   status: z.enum(["REQUESTED", "RUNNING", "SUCCEEDED", "FAILED", "UNKNOWN"]),
   startedAt: z.iso.datetime().nullable(),
   finishedAt: z.iso.datetime().nullable(),

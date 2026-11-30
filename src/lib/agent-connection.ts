@@ -189,11 +189,14 @@ export async function agentDockerRequest(
         res.on("error", reject);
         res.on("end", () => {
           const status = res.statusCode ?? 502;
+          const channel = path.startsWith("/v1/systemd/") ? "systemd" : "Docker";
           if (status === 404) {
             reject(
               new ApiError(
                 404,
-                "Agent 不支持 Docker 直连接口或操作记录不存在，请检查 Agent 版本",
+                channel === "systemd"
+                  ? "Agent 不支持 systemd 直连接口或操作记录不存在，请升级 Agent"
+                  : "Agent 不支持 Docker 直连接口或操作记录不存在，请检查 Agent 版本",
               ),
             );
             return;
@@ -210,12 +213,12 @@ export async function agentDockerRequest(
                   [400, 409, 422].includes(status) ? status : 502,
                   response.error === "Agent busy or maintenance in progress"
                     ? "Agent 正忙或正在维护，请稍后刷新"
-                    : String(response.error ?? "Agent Docker 请求失败"),
+                    : String(response.error ?? `Agent ${channel} 请求失败`),
                 ),
               );
             } else resolve(response);
           } catch {
-            reject(new ApiError(502, "Agent 返回了无效的 Docker 响应"));
+            reject(new ApiError(502, `Agent 返回了无效的 ${channel} 响应`));
           }
         });
       },

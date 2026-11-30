@@ -12,6 +12,11 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { ResourceData } from "@/lib/resource-contracts";
+import {
+  resourceIdentificationNames,
+  resourceStrategyNames,
+  resourceTypeNames,
+} from "@/lib/resource-discovery";
 import { useState } from "react";
 import {
   Plus,
@@ -393,7 +398,7 @@ export function Applications() {
             ) : tab === "associate" ? (
               <div className="form-panel">
                 <p>
-                  选择长期资源，可与其他应用共享。新容器请先在 Docker 列表登记。
+                  选择长期资源，可与其他应用共享。新容器、Compose 服务或 systemd 服务请前往资源管理登记。
                 </p>
                 <Button variant="link" asChild>
                   <Link href="/resources">前往资源管理</Link>
@@ -424,7 +429,7 @@ export function Applications() {
                         )
                         .map((r) => ({
                           value: r.id,
-                          label: `${r.name} · ${r.node.name} · ${r.identification}`,
+                          label: `${r.name} · ${resourceTypeNames[r.type] ?? r.type} · ${r.node.name} · ${resourceStrategyNames[r.strategy] ?? r.strategy} · ${resourceIdentificationNames[r.identification] ?? r.identification}`,
                         })),
                     },
                   ]}

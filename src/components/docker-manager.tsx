@@ -76,11 +76,15 @@ const actionNames: Record<string, string> = {
   stop: "停止",
   restart: "重启",
   remove: "删除",
+  reload: "重载",
+  enable: "启用自启",
+  disable: "禁用自启",
 };
 const methodNames: Record<string, string> = {
   "docker.action": "容器操作",
   "docker.pull": "拉取镜像",
   "compose.deploy": "Compose 部署",
+  "systemd.action": "systemd 服务操作",
 };
 
 export function DockerManagement() {
@@ -394,6 +398,7 @@ function DockerWorkspace({
                           );
                           const managed = registered.data?.find(
                             (r) =>
+                              r.type !== "systemd" &&
                               matchResource(r as ResourceLocator, [item])
                                 .instances.length > 0,
                           );
@@ -616,41 +621,27 @@ function DockerWorkspace({
                       }
                     >
                       <DataTable headers={["项目", "状态", "管理方式", "操作"]}>
-                        {composeRows.map((project) => (
-                          <tr
-                            key={project.name}
-                            className={
-                              project.name === target &&
-                              nodeId === requestedNode
-                                ? "docker-target-row"
-                                : undefined
-                            }
-                          >
-                            <td>
-                              <Button
-                                variant="link"
-                                className="entity-link"
-                                onClick={() =>
-                                  setPopup({
-                                    kind: "compose-status",
-                                    project: project.name,
-                                  })
-                                }
-                              >
-                                {project.name}
-                              </Button>
-                            </td>
-                            <td>
-                              {project.status === "not deployed"
-                                ? "尚未部署"
-                                : project.status}
-                            </td>
-                            <td>{project.managed ? "平台受管" : "外部项目"}</td>
-                            <td>
-                              <div className="inline-actions">
+                        {composeRows.map((project) => {
+                          const composeResources =
+                            registered.data?.filter(
+                              (r) =>
+                                r.strategy === "compose" &&
+                                r.project === project.name,
+                            ) ?? [];
+                          return (
+                            <tr
+                              key={project.name}
+                              className={
+                                project.name === target &&
+                                nodeId === requestedNode
+                                  ? "docker-target-row"
+                                  : undefined
+                              }
+                            >
+                              <td>
                                 <Button
-                                  size="sm"
-                                  variant="ghost"
+                                  variant="link"
+                                  className="entity-link"
                                   onClick={() =>
                                     setPopup({
                                       kind: "compose-status",
@@ -658,43 +649,85 @@ function DockerWorkspace({
                                     })
                                   }
                                 >
-                                  服务状态
+                                  {project.name}
                                 </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={!project.managed}
-                                  title={
-                                    !project.managed
-                                      ? "外部项目未保存平台配置"
-                                      : undefined
-                                  }
-                                  onClick={() =>
-                                    setPopup({
-                                      kind: "compose-read",
-                                      project: project.name,
-                                    })
-                                  }
-                                >
-                                  配置
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={!canWrite || !project.managed}
-                                  onClick={() =>
-                                    setPopup({
-                                      kind: "compose-edit",
-                                      project: project.name,
-                                    })
-                                  }
-                                >
-                                  部署更新
-                                </Button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                              <td>
+                                {project.status === "not deployed"
+                                  ? "尚未部署"
+                                  : project.status}
+                              </td>
+                              <td>{project.managed ? "平台受管" : "外部项目"}</td>
+                              <td>
+                                <div className="inline-actions">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      setPopup({
+                                        kind: "compose-status",
+                                        project: project.name,
+                                      })
+                                    }
+                                  >
+                                    服务状态
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!canWrite}
+                                    asChild
+                                  >
+                                    <Link
+                                      href={
+                                        composeResources.length === 1
+                                          ? `/resources/${composeResources[0].id}`
+                                          : composeResources.length > 1
+                                            ? `/resources?${new URLSearchParams({ node: nodeId, type: "compose" })}`
+                                            : `/resources?${new URLSearchParams({ node: nodeId, composeProject: project.name })}`
+                                      }
+                                    >
+                                      {composeResources.length
+                                        ? "管理资源"
+                                        : "登记服务资源"}
+                                    </Link>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!project.managed}
+                                    title={
+                                      !project.managed
+                                        ? "外部项目未保存平台配置"
+                                        : undefined
+                                    }
+                                    onClick={() =>
+                                      setPopup({
+                                        kind: "compose-read",
+                                        project: project.name,
+                                      })
+                                    }
+                                  >
+                                    配置
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!canWrite || !project.managed}
+                                    onClick={() =>
+                                      setPopup({
+                                        kind: "compose-edit",
+                                        project: project.name,
+                                      })
+                                    }
+                                  >
+                                    部署更新
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </DataTable>
                     </QueryState>
                   </section>
@@ -1329,7 +1362,11 @@ export function OperationDialog({
   const operation = query.data;
   return (
     <BusinessDialog
-      title="Docker 操作日志"
+      title={
+        operation?.method === "systemd.action"
+          ? "systemd 服务操作日志"
+          : "Docker 操作日志"
+      }
       description={id}
       size="detail"
       readOnly
@@ -1346,8 +1383,8 @@ export function OperationDialog({
               <Status value={operation.status} />
               <span>
                 {operation.action
-                  ? `${actionNames[operation.action]}容器`
-                  : methodNames[operation.method]}{" "}
+                  ? `${actionNames[operation.action] ?? operation.action}${operation.method === "systemd.action" ? "服务" : "容器"}`
+                  : (methodNames[operation.method] ?? operation.method)}{" "}
                 · {operation.target}
               </span>
               <span>开始 {date(operation.startedAt)}</span>

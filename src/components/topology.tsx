@@ -43,6 +43,12 @@ import { ViewTabs } from "./ui/tabs";
 import { BusinessDialog } from "./ui/dialog";
 import { rpc } from "@/lib/client";
 import type { ResourceData } from "@/lib/resource-contracts";
+import {
+  formatResourceLocator,
+  resourceRuntimeStateNames,
+  resourceStrategyNames,
+  resourceTypeNames,
+} from "@/lib/resource-discovery";
 import { topologyLinks } from "@/lib/topology-links";
 import { useTheme } from "./theme-provider";
 type GraphData = {
@@ -186,9 +192,10 @@ export function Topology() {
           label: `资源 · ${resource.name}`,
           kind: "长期资源",
           resourceId: id,
+          target: formatResourceLocator(resource),
           state: resource.identification,
           instanceCount: resource.instances.length,
-          association: `${resource.type} · ${resource.strategy} · ${resource.runtimeState}`,
+          association: `${resourceTypeNames[resource.type] ?? resource.type} · ${resourceStrategyNames[resource.strategy] ?? resource.strategy} · ${resourceRuntimeStateNames[resource.runtimeState] ?? resource.runtimeState}`,
         },
         className: "graph-entity",
       });
@@ -219,8 +226,12 @@ export function Topology() {
         .filter(
           (r) =>
             r.nodeId === n.id &&
-            ![...managed.values()].some((resource) =>
-              resource.instances.some((c) => c.id === r.target),
+            ![...managed.values()].some(
+              (resource) =>
+                (resource.type === "systemd" &&
+                  r.kind === "systemd" &&
+                  resource.unitName === r.target) ||
+                resource.instances.some((c) => c.id === r.target),
             ) &&
             (r.kind === "docker" ||
               links.deploymentLinks.some((l) => l.resourceId === r.id)),

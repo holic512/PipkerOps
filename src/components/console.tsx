@@ -282,7 +282,11 @@ export function Console() {
           {tabs.map((tab) => {
             const label =
               items.find((i) => i.path === tab)?.name ??
-              (tab.startsWith("/nodes/") ? "节点详情" : "任务详情");
+              (tab.startsWith("/nodes/")
+                ? "节点详情"
+                : tab.startsWith("/resources/")
+                  ? "资源详情"
+                  : "任务详情");
             return (
               <div
                 className={tab === path ? "page-tab selected" : "page-tab"}

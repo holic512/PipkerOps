@@ -29,7 +29,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## 长期资源身份
 
-`Resource.id` 为平台 UUID，应用通过 `ApplicationResource` 多对多引用。容器 ID 只表示实例；新增应用关联使用资源选择器。资源定位仅使用已确认的 Compose 项目/服务、`pipkerops.resource-id` 标签或固定完整名称；禁止失败后降级或猜测。资源写操作先重新发现并核对已确认实例，操作与终端会话保留执行时的实例身份。旧 Deployment 记录保留并经资源页确认规则。详见 `docs/RESOURCES.md`。
+`Resource.id` 为平台 UUID，应用通过 `ApplicationResource` 多对多引用。容器 ID 与单元运行态只表示实例；新增应用关联使用资源选择器。资源定位仅使用已确认的规范化镜像（可选锁定 Tag）、Compose 项目/服务、`pipkerops.resource-id` 标签、固定完整名称或 systemd 服务单元；禁止失败后降级或猜测。资源写操作先重新发现并核对已确认实例，操作与终端会话保留执行时的实例身份；Docker 与 systemd 发现通道相互隔离。旧 Deployment 记录保留并经资源页确认规则。详见 `docs/RESOURCES.md`。
 
 ## 组件版本
 

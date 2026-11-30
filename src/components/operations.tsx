@@ -429,6 +429,17 @@ function OperationsForm({
           </Button>
         )}
       </PageTitle>
+      {mode === "system" && (
+        <p className="surface resource-inline-notice" role="note">
+          此页面用于一次性主机命令、软件包安装、防火墙及服务操作；如需将 systemd 服务或容器绑定为长期资源并关联应用，请前往{" "}
+          <Button variant="link" size="sm" asChild>
+            <Link href={`/resources${node ? `?node=${node}` : ""}`}>
+              资源管理
+            </Link>
+          </Button>
+          。
+        </p>
+      )}
       {op.ui}
       <QueryState
         error={q.error}

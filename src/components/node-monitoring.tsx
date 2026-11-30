@@ -77,6 +77,7 @@ function DetailTable({
   snapshot,
   kind,
   device = "",
+  nodeId,
   onHistory,
 }: {
   title: string;
@@ -86,6 +87,7 @@ function DetailTable({
   snapshot?: Snapshot & { stale?: boolean };
   kind?: InventoryKind;
   device?: string;
+  nodeId?: string;
   onHistory?: (target: Pick<HistorySelection, "metric" | "device">) => void;
 }) {
   const workspace = useMonitoringWorkspace();
@@ -210,6 +212,9 @@ function DetailTable({
             ...(["process", "container", "service"].includes(kind ?? "")
               ? ["实例历史与关注"]
               : []),
+            ...(nodeId && ["container", "service"].includes(kind ?? "")
+              ? ["长期资源"]
+              : []),
           ]}
         >
           {visible.map((row, index) => (
@@ -282,6 +287,40 @@ function DetailTable({
                     kind={kind as "process" | "container" | "service"}
                     supported={snapshot?.data.historyVersion === 1}
                   />
+                </td>
+              )}
+              {nodeId && ["container", "service"].includes(kind ?? "") && (
+                <td>
+                  {kind === "service" &&
+                  typeof row.name === "string" &&
+                  row.name ? (
+                    <Button variant="link" size="sm" asChild>
+                      <Link
+                        href={`/resources?${new URLSearchParams({
+                          node: nodeId,
+                          type: "systemd",
+                          unit: row.name,
+                        })}`}
+                      >
+                        登记为资源
+                      </Link>
+                    </Button>
+                  ) : kind === "container" &&
+                    typeof row.id === "string" &&
+                    row.id ? (
+                    <Button variant="link" size="sm" asChild>
+                      <Link
+                        href={`/resources?${new URLSearchParams({
+                          node: nodeId,
+                          register: row.id,
+                        })}`}
+                      >
+                        登记为资源
+                      </Link>
+                    </Button>
+                  ) : (
+                    "—"
+                  )}
                 </td>
               )}
             </tr>
@@ -1279,6 +1318,7 @@ export function NodeMonitoring({
               legacy={q.data?.legacy}
               snapshot={q.data?.categories[0]}
               kind="service"
+              nodeId={nodeId}
               title="systemd 服务"
               values={rows(p.services)}
               columns={[
@@ -1291,6 +1331,7 @@ export function NodeMonitoring({
               legacy={q.data?.legacy}
               snapshot={q.data?.categories[0]}
               kind="container"
+              nodeId={nodeId}
               title="容器（统计字段保留 Docker 实际单位）"
               values={rows(p.containers)}
               columns={[

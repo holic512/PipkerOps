@@ -120,6 +120,12 @@ const states: Record<string, [string, string]> = {
   paused: ["已暂停", "warn"],
   restarting: ["重启中", "info"],
   dead: ["异常退出", "bad"],
+  active: ["运行中", "good"],
+  inactive: ["已停止", "neutral"],
+  activating: ["启动中", "info"],
+  deactivating: ["停止中", "warn"],
+  reloading: ["重载中", "info"],
+  failed: ["失败", "bad"],
   online: ["在线", "good"],
   offline: ["离线", "bad"],
 };

@@ -2679,6 +2679,83 @@ fieldset {
 .monitoring-state-legend [data-tone="warning"] { border-color: var(--warning); }
 .monitoring-raw-details > summary { padding: var(--space-3); cursor: pointer; }
 .monitoring-raw-details[open] { display: grid; gap: var(--space-3); }
+.resource-filter-menu {
+  width: min(360px, calc(100vw - 40px));
+  max-height: min(460px, var(--radix-popover-content-available-height));
+  overflow-y: auto;
+  display: grid;
+  gap: var(--space-3);
+}
+.resource-filter-group {
+  display: grid;
+  gap: var(--space-1);
+}
+.resource-filter-group > strong {
+  font-size: var(--font-size-xs);
+  color: var(--muted-foreground);
+  font-weight: var(--weight-semibold);
+}
+.resource-filter-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1) var(--space-2);
+}
+.resource-instance-list {
+  display: grid;
+  gap: var(--space-1);
+}
+.resource-inline-notice {
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+.resource-detail-stack {
+  display: grid;
+  gap: var(--space-3);
+}
+.resource-banner {
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--font-size-sm);
+}
+.resource-banner-error {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--destructive);
+}
+.resource-log-panel {
+  margin-top: var(--space-3);
+  display: grid;
+  gap: var(--space-2);
+}
+.resource-log-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.resource-log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.resource-log-controls select {
+  width: auto;
+}
+.resource-preview-box {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
 @media (max-width: 1100px) {
   .monitoring-dashboard-objects { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .monitoring-dashboard-objects > :first-child { grid-column: 1 / -1; }
